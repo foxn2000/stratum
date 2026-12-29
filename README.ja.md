@@ -4,7 +4,7 @@
 
 Stratum は、AI コーディングエージェントの実行軌跡を推論過程を軸に閲覧、リアルタイム監視、系譜追跡、コホート分析するためのデスクトップアプリケーションである。Rust と Tauri v2 で構築されており、ローカルのログを SQLite WAL データベースと FTS5 全文検索へ索引化する。実行中セッションの増分更新を監視しつつ、Hugging Face 互換データセットのインポートとエクスポートに対応する。
 
-![Stratum の概要](docs/assets/stratum-overview.png)
+![Stratum の概要](docs/assets/stratum-overview-ja.png)
 
 ## 対応ハーネスとデータセット
 
