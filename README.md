@@ -4,6 +4,8 @@
 
 Stratum is a local desktop application built with Rust and Tauri v2 for reasoning-first inspection, live monitoring, cross-harness lineage tracking, and cohort analysis of AI coding-agent trajectories. It indexes session logs into a local SQLite WAL database with FTS5 full-text search, watches active runs for incremental updates, and imports or exports Hugging Face-compatible trajectory datasets.
 
+![Stratum Overview](docs/assets/stratum-overview.png)
+
 ## Supported Harnesses and Datasets
 
 Stratum automatically discovers and watches local logs from six coding-agent harnesses, alongside local Hugging Face-compatible datasets.
