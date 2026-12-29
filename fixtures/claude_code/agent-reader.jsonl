@@ -1,0 +1,4 @@
+{"type":"fork-context-ref","agentId":"reader","parentSessionId":"review","parentLastUuid":"a","contextLength":2}
+{"type":"user","sessionId":"review","agentId":"reader","isSidechain":true,"cwd":"/demo","timestamp":"2026-01-01T00:00:03.400Z","message":{"content":"Read the example."}}
+{"type":"assistant","sessionId":"review","agentId":"reader","timestamp":"2026-01-01T00:00:03.500Z","message":{"content":[{"type":"tool_use","id":"call-c","name":"Bash","input":{"command":"API_KEY=hidden test -f sample"}}]}}
+{"type":"user","sessionId":"review","agentId":"reader","timestamp":"2026-01-01T00:00:03.600Z","message":{"content":[{"type":"tool_result","tool_use_id":"call-c","content":"file absent","is_error":true}]}}

@@ -1,0 +1,17 @@
+{
+  "instance_id": "example__project-1",
+  "trajectory_format": "mini-swe-agent-1",
+  "info": {
+    "resolved": true,
+    "exit_status": "Submitted",
+    "submission": "diff fixture",
+    "mini_version": "1.0.0",
+    "model_stats": {"api_calls": 1, "instance_cost": 0.1},
+    "config": {"environment": {"cwd": "/work/example"}}
+  },
+  "messages": [
+    {"role": "user", "content": "Run the checks for the example fix."},
+    {"role": "assistant", "content": "THOUGHT: The test command will verify the fix.\n```bash\ncargo test -p example\n```"},
+    {"role": "user", "content": "all checks passed"}
+  ]
+}

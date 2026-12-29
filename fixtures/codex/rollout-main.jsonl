@@ -1,0 +1,11 @@
+{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"main","timestamp":"2026-01-01T00:00:00Z","cwd":"/demo","model_provider":"test","git":{"branch":"feature"}}}
+{"timestamp":"2026-01-01T00:00:00Z","type":"turn_context","payload":{"model":"sample-model"}}
+{"timestamp":"2026-01-01T00:00:00Z","type":"event_msg","payload":{"type":"task_started"}}
+{"timestamp":"2026-01-01T00:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Check the example"}]}}
+{"timestamp":"2026-01-01T00:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"Check the example"}}
+{"timestamp":"2026-01-01T00:00:02Z","type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"Ask a second reader."}],"encrypted_content":"hidden"}}
+{"timestamp":"2026-01-01T00:00:03Z","type":"response_item","payload":{"type":"function_call","call_id":"call-a","name":"exec_command","arguments":"{\"cmd\":\"claude -p 'inspect' --model sample-claude\",\"env\":{\"API_KEY\":\"hidden\"}}"}}
+{"timestamp":"2026-01-01T00:00:04Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call-a","output":"Process exited with code 0\n{\"session_id\":\"review\"}\nAuthorization: Bearer hidden"}}
+{"timestamp":"2026-01-01T00:00:05Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":72,"cached_input_tokens":15,"output_tokens":17,"reasoning_output_tokens":7}}}}
+{"timestamp":"2026-01-01T00:00:06Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Reviewed."}]}}
+{"timestamp":"2026-01-01T00:00:06Z","type":"event_msg","payload":{"type":"task_complete"}}

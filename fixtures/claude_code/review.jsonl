@@ -1,0 +1,7 @@
+{"type":"session-owner","accountUuid":"hidden"}
+{"type":"api-request-blob","message":"hidden"}
+{"type":"api-request-route","credential":"hidden"}
+{"type":"user","uuid":"u","sessionId":"review","gitBranch":"feature","cwd":"/demo","timestamp":"2026-01-01T00:00:03.100Z","message":{"content":"Inspect the example."}}
+{"type":"assistant","uuid":"a","sessionId":"review","timestamp":"2026-01-01T00:00:03.300Z","message":{"model":"sample-claude","content":[{"type":"thinking","thinking":"Check the changes.","signature":"hidden"},{"type":"tool_use","id":"call-b","name":"Agent","input":{"description":"Read the example","credentialID":"hidden"}}],"usage":{"input_tokens":42,"output_tokens":15,"cache_read_input_tokens":10}}}
+{"type":"user","sessionId":"review","timestamp":"2026-01-01T00:00:03.700Z","toolUseResult":{"agentId":"reader"},"message":{"content":[{"type":"tool_result","tool_use_id":"call-b","content":[{"type":"text","text":"Checks passed."}]}]}}
+{"type":"assistant","sessionId":"review","timestamp":"2026-01-01T00:00:03.800Z","message":{"model":"sample-claude","content":[{"type":"text","text":"OK."}],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":1}}}

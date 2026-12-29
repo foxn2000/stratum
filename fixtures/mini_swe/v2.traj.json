@@ -1,0 +1,22 @@
+{
+  "instance_id": "example__project-2",
+  "trajectory_format": "mini-swe-agent-1.1",
+  "info": {
+    "resolved": false,
+    "exit_status": "Submitted",
+    "mini_version": "2.0.0",
+    "model_stats": {"api_calls": 1, "instance_cost": 0.25},
+    "config": {"model": {"model_name": "example-model"}, "environment": {"cwd": "/work/example"}}
+  },
+  "messages": [
+    {"role": "user", "content": "Run the native tool flow."},
+    {
+      "role": "assistant",
+      "content": "",
+      "reasoning_content": "Use the native bash tool.",
+      "tool_calls": [{"id": "call-native-1", "type": "function", "function": {"name": "bash", "arguments": "{\"command\":\"cargo test\",\"fixture_token\":\"sk-fixture123456\",\"password\":\"opaque-mini-password\",\"credentialID\":\"opaque-mini-credential\"}"}}],
+      "extra": {"response": {"usage": {"prompt_tokens": 20, "completion_tokens": 9}}}
+    },
+    {"role": "tool", "tool_call_id": "call-native-1", "name": "bash", "content": "2 tests passed"}
+  ]
+}

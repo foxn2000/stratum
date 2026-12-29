@@ -1,0 +1,20 @@
+{
+  "info": {
+    "id": "export-child",
+    "forkSessionID": "export-parent",
+    "forkBoundary": 2,
+    "directory": "/work/export",
+    "title": "Exported fixture",
+    "time_created": 1767225600000,
+    "time_updated": 1767225601000
+  },
+  "messages": [
+    {
+      "info": {"id": "export-message-1", "role": "assistant", "time_created": 1767225600000, "credentialID": "credential-fixture-id"},
+      "parts": [
+        {"type": "reasoning", "text": "Inspect the exported failure."},
+        {"type": "tool", "callID": "export-call", "tool": "bash", "time": {"created": 1767225600000, "completed": 1767225601000}, "state": {"status": "error", "input": {"command": "cargo test"}, "output": "fixture failure", "error": {"message": "fixture failure"}}}
+      ]
+    }
+  ]
+}

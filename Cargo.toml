@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/stratum-types",
+    "crates/stratum-core",
+    "crates/stratum-adapters",
+    "crates/stratum-analytics",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[workspace.dependencies]
+stratum-types = { path = "crates/stratum-types" }
+stratum-core = { path = "crates/stratum-core" }
+stratum-adapters = { path = "crates/stratum-adapters" }
+stratum-analytics = { path = "crates/stratum-analytics" }
+anyhow = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+zstd = "0.14"
+parquet = { version = "60.3", default-features = false, features = ["json", "snap", "zstd"] }
+tempfile = "3"
+
+[profile.dev]
+debug = 1

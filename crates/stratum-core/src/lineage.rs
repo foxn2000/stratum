@@ -1,0 +1,286 @@
+//! Index only spawning commands and captured identifiers. Never execute commands,
+//! read referenced files, or retain a second copy of the prompt for matching.
+use anyhow::Result;
+use regex::Regex;
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde_json::Value;
+use std::sync::LazyLock;
+use stratum_types::*;
+
+static SESSION_ID: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\b(?:session|thread)[_ -]?id["']?\s*[:=]\s*["']?([a-z0-9_.:-]+)"#).unwrap()
+});
+static AGENT_ID: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\bagent[_ -]?id["']?\s*[:=]\s*["']?([a-z0-9_.:-]+)"#).unwrap()
+});
+static ROLLOUT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"((?:[a-zA-Z]:)?[\\/][^\s"']*[\\/]rollout-[^\s"']+\.jsonl)"#).unwrap()
+});
+
+pub(crate) fn record(
+    tx: &Connection,
+    s: &SessionSummary,
+    e: &TrajectoryEvent,
+    payload: &EventFullPayload,
+) -> Result<()> {
+    if s.source_kind != SourceKind::Local {
+        return Ok(());
+    }
+    match &e.kind {
+        EventKind::ToolCall {
+            call_id,
+            command,
+            category,
+            spawn_hint,
+            arguments_preview,
+            ..
+        } => {
+            let native = *category == ToolCategory::Subagent;
+            let hint = if native {
+                SpawnHint {
+                    harness: s.harness,
+                    native_id: spawn_hint.as_ref().and_then(|h| h.native_id.clone()),
+                    cwd: None,
+                    model: None,
+                    prompt: None,
+                }
+            } else if *category == ToolCategory::Shell {
+                let args = serde_json::from_str::<Value>(
+                    payload.arguments.as_deref().unwrap_or(arguments_preview),
+                )
+                .unwrap_or_default();
+                let Some(hint) = SpawnHint::from_shell(command.as_deref(), &args, s.cwd.as_deref())
+                else {
+                    return Ok(());
+                };
+                hint
+            } else {
+                return Ok(());
+            };
+            let end = e
+                .timestamp_ms
+                .map(|t| t.saturating_add(e.duration_ms.unwrap_or_default().max(0)));
+            tx.execute(
+                "INSERT INTO invocations(parent_id,event_index,call_id,target,native,cwd,model,start_ms,end_ms,captured)
+                VALUES(?,?,?,json_extract(?,'$'),?,?,?,?,?,?)",
+                params![s.id,e.index,call_id,serde_json::to_string(&hint.harness)?,native,hint.cwd,hint.model,e.timestamp_ms,end,hint.native_id])?;
+        }
+        EventKind::ToolResult {
+            call_id,
+            output_preview,
+            ..
+        } if !call_id.is_empty() => {
+            let Some(native) = tx
+                .prepare_cached("SELECT native FROM invocations WHERE parent_id=? AND call_id=?")?
+                .query_row(params![s.id, call_id], |r| r.get::<_, bool>(0))
+                .optional()?
+            else {
+                return Ok(());
+            };
+            let out = payload.output.as_deref().unwrap_or(output_preview);
+            let captured = if native {
+                payload
+                    .raw
+                    .as_ref()
+                    .and_then(|r| r["agentId"].as_str())
+                    .or_else(|| AGENT_ID.captures(out).map(|c| c.get(1).unwrap().as_str()))
+            } else {
+                None
+            }
+            .or_else(|| SESSION_ID.captures(out).map(|c| c.get(1).unwrap().as_str()))
+            .map(str::to_owned)
+            .or_else(|| ROLLOUT.captures(out).map(|c| project_key(&c[1])));
+            tx.execute(
+                "UPDATE invocations SET end_ms=coalesce(?,end_ms), captured=coalesce(?,captured)
+                WHERE parent_id=? AND call_id=?",
+                params![e.timestamp_ms, captured, s.id, call_id],
+            )?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+struct Invocation {
+    parent: String,
+    index: u32,
+    target: String,
+    native: bool,
+    cwd: Option<String>,
+    model: Option<String>,
+    start: Option<i64>,
+    end: Option<i64>,
+    captured: Option<String>,
+}
+
+impl Invocation {
+    fn resolve(&self, tx: &Transaction<'_>) -> Result<Option<LineageEdge>> {
+        let mut edge = LineageEdge {
+            parent_session_id: self.parent.clone(),
+            parent_event_index: self.index,
+            child_session_id: String::new(),
+            relation: if self.native {
+                Relation::NativeSubagent
+            } else {
+                Relation::CrossHarnessHeadless
+            },
+            evidence_reason: String::new(),
+            confidence: 1.0,
+        };
+        if let Some(id) = &self.captured {
+            // An explicit ID rules out a conflicting heuristic, even before that child arrives.
+            let child = tx
+                .query_row(
+                    "SELECT id FROM sessions WHERE harness=?1 AND id<>?2 AND source_kind='local'
+                     AND pk IN (SELECT pk FROM sessions WHERE summary ->> 'native_id'=?3
+                                UNION ALL SELECT pk FROM sessions WHERE source_path=?3
+                                UNION ALL SELECT pk FROM sessions WHERE rollout_path=?3)",
+                    params![self.target, self.parent, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(child) = child else { return Ok(None) };
+            edge.child_session_id = child;
+            edge.evidence_reason = format!(
+                "Matched {} {} in tool invocation",
+                self.target,
+                if id.contains(['/', '\\']) {
+                    "rollout path"
+                } else if self.native {
+                    "agent ID"
+                } else {
+                    "session/thread ID"
+                }
+            );
+            return Ok(Some(edge));
+        }
+        if self.native {
+            if self.target != "claude_code" {
+                return Ok(None);
+            }
+            // A fork-context-ref can precede its Agent result. Require the
+            // explicit parent ID and a unique match to the spawning message.
+            let child = tx
+                .query_row(
+                    "SELECT min(s.id) FROM sessions s
+                 JOIN events call ON call.session_id=s.parent_id AND call.event_index=?2
+                 WHERE s.parent_id=?1 AND s.harness='claude_code'
+                 AND EXISTS (SELECT 1 FROM events fork WHERE fork.session_id=s.id
+                     AND fork.preview ->> 'label'='fork-context-ref'
+                     AND fork.preview ->> 'detail'=call.preview ->> 'id')
+                 HAVING count(*)=1",
+                    params![self.parent, self.index],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(child) = child else { return Ok(None) };
+            edge.child_session_id = child;
+            edge.evidence_reason =
+                "Claude fork-context-ref matched parent session and Agent message UUID".into();
+            return Ok(Some(edge));
+        }
+        let (Some(start), Some(end), Some(cwd)) = (self.start, self.end, self.cwd.as_deref())
+        else {
+            return Ok(None);
+        };
+        let mut candidates = tx.prepare_cached(
+            "SELECT id,started_at_ms,cwd,model FROM sessions
+             WHERE harness=? AND id<>? AND parent_id IS NULL AND source_kind='local'
+             AND started_at_ms BETWEEN ? AND ?",
+        )?;
+        let mut rows = candidates.query(params![
+            self.target,
+            self.parent,
+            start.saturating_sub(5000),
+            end.saturating_add(30000)
+        ])?;
+        let mut ambiguous = false;
+        let mut best = 0.;
+        while let Some(row) = rows.next()? {
+            let dir: Option<String> = row.get(2)?;
+            if dir.and_then(|d| normalize_cwd(None, &d)).as_deref() != Some(cwd) {
+                continue;
+            }
+            let model: Option<String> = row.get(3)?;
+            let matched = match (&self.model, model) {
+                (Some(flag), Some(m)) if *flag != m => continue,
+                (Some(_), Some(_)) => true,
+                _ => false,
+            };
+            let score = if matched { 0.95 } else { 0.75 };
+            if score == best {
+                ambiguous = true;
+                continue;
+            }
+            if score < best {
+                continue;
+            }
+            best = score;
+            ambiguous = false;
+            edge.child_session_id = row.get(0)?;
+            edge.confidence = score;
+            let delta = row.get::<_, i64>(1)?.saturating_sub(start);
+            edge.evidence_reason = format!(
+                "Matched {} headless command in {} at {:+} ms from call start{}",
+                self.target,
+                cwd,
+                delta,
+                if matched { " with matching model" } else { "" }
+            );
+        }
+        Ok((best > 0. && !ambiguous).then_some(edge))
+    }
+}
+
+// Reconsider both directions, including a child discovered before its caller,
+// a result appended later, and new candidates that invalidate an earlier guess.
+pub(crate) fn resolve(tx: &Transaction<'_>, ids: &[String]) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    // Resolve each invocation once against the final state of the entire batch.
+    let mut stmt = tx.prepare_cached(
+        "WITH touched AS MATERIALIZED (
+            SELECT id,harness,summary ->> 'native_id' AS native_id,source_path,rollout_path,started_at_ms,parent_id
+            FROM sessions WHERE id IN (SELECT value FROM json_each(?)) AND source_kind='local'
+         )
+         SELECT parent_id,event_index,target,native,cwd,model,start_ms,end_ms,captured FROM invocations
+         WHERE rowid IN (
+            SELECT i.rowid FROM touched s JOIN invocations i ON i.parent_id=s.id
+            UNION ALL SELECT i.rowid FROM touched s JOIN invocations i ON i.child_id=s.id
+            UNION ALL SELECT i.rowid FROM touched s JOIN invocations i ON i.parent_id=s.parent_id AND i.native=1
+            UNION ALL SELECT i.rowid FROM touched s JOIN invocations i ON i.target=s.harness
+                AND i.captured IN (s.native_id,s.source_path,s.rollout_path)
+            UNION ALL SELECT i.rowid FROM touched s JOIN invocations i ON i.target=s.harness
+                AND i.captured IS NULL AND i.native=0
+                AND i.start_ms<=s.started_at_ms+5000 AND i.end_ms>=s.started_at_ms-30000
+         )")?;
+    let calls = stmt
+        .query_map([serde_json::to_string(ids)?], |r| {
+            Ok(Invocation {
+                parent: r.get(0)?,
+                index: r.get(1)?,
+                target: r.get(2)?,
+                native: r.get(3)?,
+                cwd: r
+                    .get::<_, Option<String>>(4)?
+                    .and_then(|dir| normalize_cwd(None, &dir)),
+                model: r.get(5)?,
+                start: r.get(6)?,
+                end: r.get(7)?,
+                captured: r.get(8)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for call in calls {
+        let edge = call
+            .resolve(tx)?
+            .map(|edge| serde_json::to_string(&edge))
+            .transpose()?;
+        tx.execute(
+            "UPDATE invocations SET edge=? WHERE parent_id=? AND event_index=?",
+            params![edge, call.parent, call.index],
+        )?;
+    }
+    Ok(())
+}

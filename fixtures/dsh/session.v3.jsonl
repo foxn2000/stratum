@@ -1,0 +1,7 @@
+{"type":"session","id":"dsh-fixture","cwd":"/work/example","createdAt":1767225600000,"version":3,"delegationDepth":1,"isSeeded":false}
+{"type":"user/message","seq":1,"time":1767225600001,"data":{"message":{"role":"user","content":"Run a delegated check"}}}
+{"type":"assistant/message","seq":2,"time":1767225600002,"data":{"message":{"role":"assistant","model":"example-model","content":""},"step":1,"turn":1,"usage":{"input":15,"output":8,"reasoning":3},"stream":[{"type":"reasoning-chunks","chunks":[{"text":"Delegate the isolated check."}]},{"type":"tool-call-chunks","chunks":[{"text":"dsh --session-id child-fixture"}]},{"type":"text-chunks","chunks":[{"text":"Delegation started."}]}]}}
+{"type":"tool/call","seq":3,"time":1767225600003,"data":{"callId":"call-dsh-1","name":"bash","arguments":{"command":"dsh --profile headless --session-id child-fixture","fixture":"sk-fixture123456"},"step":1,"turn":1}}
+{"type":"tool/result","seq":4,"time":1767225600004,"data":{"step":1,"turn":1,"message":{"source":{"callId":"call-dsh-1"},"content":"{\"session_id\":\"child-fixture\",\"output\":\"done\"}"},"meta":{"exitCode":0}}}
+{"type":"model/selection","seq":5,"time":1767225600005,"data":{"model":"example-model","provider":"example-provider"}}
+{"type":"session/end","seq":6,"time":1767225600006,"data":{}}
