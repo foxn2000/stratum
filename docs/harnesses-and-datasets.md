@@ -2,7 +2,7 @@
 
 **English** | [日本語](harnesses-and-datasets.ja.md)
 
-Stratum discovers local session logs across six AI coding-agent harnesses on macOS, Windows, and Linux, and imports or exports Hugging Face-compatible trajectory datasets. Every adapter filters out symlinks and credential files during discovery and redacts secrets before data enters the SQLite index or an exported file.
+Stratum discovers local session logs across seven AI coding-agent harnesses on macOS, Windows, and Linux, and imports or exports Hugging Face-compatible trajectory datasets. Every adapter filters out symlinks and credential files during discovery and redacts secrets before data enters the SQLite index or an exported file.
 
 ## Home Directory and Data Root Resolution
 
@@ -26,6 +26,7 @@ All adapters resolve user directories through `stratum_types::home_dir()` and `s
 | **Pi Coding Agent** | `pi:` | `~/.pi/agent/sessions/**/*.jsonl` | `%USERPROFILE%\.pi\agent\sessions\**\*.jsonl` | Append-only v3 JSONL |
 | **mini-swe-agent** | `mini_swe_agent:` | `$XDG_DATA_HOME/mini-swe-agent/**/*.traj.json`<br>`~/.local/share/mini-swe-agent/**/*.traj.json`<br>`~/.mini-swe-agent/**/*.traj.json` | `%LOCALAPPDATA%\mini-swe-agent\**\*.traj.json`<br>`%APPDATA%\mini-swe-agent\**\*.traj.json`<br>`%USERPROFILE%\.local\share\mini-swe-agent\**\*.traj.json`<br>`%USERPROFILE%\.mini-swe-agent\**\*.traj.json` | Snapshot JSON |
 | **DeepSeek Harness** | `dsh:` | `~/.dsh/sessions/**/session.v3.jsonl.zstd` | `%USERPROFILE%\.dsh\sessions\**\session.v3.jsonl.zstd` | Snapshot Zstd v3 JSONL |
+| **Cursor** | `cursor:` | `~/.cursor/projects/<project>/agent-transcripts/<id>/<id>.jsonl`<br>`.../subagents/<child>.jsonl` | `%USERPROFILE%\.cursor\projects\<project>\agent-transcripts\<id>\<id>.jsonl`<br>`...\subagents\<child>.jsonl` | Snapshot JSONL |
 
 Both initial discovery (`discover_and_sync`) and the live watcher (`watch_roots`) monitor the exact same directories.
 
@@ -61,6 +62,10 @@ Both initial discovery (`discover_and_sync`) and the live watcher (`watch_roots`
    - Streams Zstandard-compressed v3 JSONL (`session.v3.jsonl.zstd`), tolerating multiline JSON objects, concatenated zstd frames without intervening newlines, and incomplete trailing frames from active writers.
    - Maps `user/message`, `system/message`, `assistant/message` (including `reasoning-chunks`, `text-chunks`, and `tool-call-chunks`), `tool/call`, `tool/result`, `session/title`, `model/selection`, `session/end`, `session/error`, and approval/retry/inbox state events.
    - Emits exact `SubagentSpawn` edges when a delegation call or its result contains an explicit `childSessionId` (without misclassifying foreign shell calls such as `claude -p` or `codex exec` as DSH children).
+
+7. **Cursor (`crates/stratum-adapters/src/cursor.rs`)**
+   - Re-reads changed transcripts, including complete final records without a newline. A project hash and the parent and child UUIDs distinguish transcripts across workspaces.
+   - Reads `user_query`, assistant text, tool calls and `turn_ended` status. The earliest parsed prompt timestamp supplies the start time, falling back to file modification time. Duration, model, token usage, tool results and working directory are not inferred. The adapter skips `chats/*/*/store.db`.
 
 ## Hugging Face Dataset Import and Export
 

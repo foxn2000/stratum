@@ -2,7 +2,7 @@
 
 [English](harnesses-and-datasets.md) | **日本語**
 
-Stratum は macOS、Windows、Linux 上で 6 種類の AI コーディングエージェントハーネスのローカルログを自動検出し、Hugging Face 互換の軌跡データセットをインポートおよびエクスポートする。すべてのアダプタは検出段階でシンボリックリンクと認証情報ファイルを除外し、SQLite 索引やエクスポートファイルへ書き出す前に機密情報を伏字化する。
+Stratum は macOS、Windows、Linux 上で 7 種類の AI コーディングエージェントハーネスのローカルログを自動検出し、Hugging Face 互換の軌跡データセットをインポートおよびエクスポートする。すべてのアダプタは検出段階でシンボリックリンクと認証情報ファイルを除外し、SQLite 索引やエクスポートファイルへ書き出す前に機密情報を伏字化する。
 
 ## ホームディレクトリとデータディレクトリの解決規則
 
@@ -28,12 +28,13 @@ Stratum は macOS、Windows、Linux 上で 6 種類の AI コーディングエ�
 | **Pi Coding Agent** | `pi:` | `~/.pi/agent/sessions/**/*.jsonl` | `%USERPROFILE%\.pi\agent\sessions\**\*.jsonl` | 追記型 v3 JSONL |
 | **mini-swe-agent** | `mini_swe_agent:` | `$XDG_DATA_HOME/mini-swe-agent/**/*.traj.json`<br>`~/.local/share/mini-swe-agent/**/*.traj.json`<br>`~/.mini-swe-agent/**/*.traj.json` | `%LOCALAPPDATA%\mini-swe-agent\**\*.traj.json`<br>`%APPDATA%\mini-swe-agent\**\*.traj.json`<br>`%USERPROFILE%\.local\share\mini-swe-agent\**\*.traj.json`<br>`%USERPROFILE%\.mini-swe-agent\**\*.traj.json` | スナップショット JSON |
 | **DeepSeek Harness** | `dsh:` | `~/.dsh/sessions/**/session.v3.jsonl.zstd` | `%USERPROFILE%\.dsh\sessions\**\session.v3.jsonl.zstd` | スナップショット Zstd v3 JSONL |
+| **Cursor** | `cursor:` | `~/.cursor/projects/<project>/agent-transcripts/<id>/<id>.jsonl`<br>`.../subagents/<child>.jsonl` | `%USERPROFILE%\.cursor\projects\<project>\agent-transcripts\<id>\<id>.jsonl`<br>`...\subagents\<child>.jsonl` | スナップショット JSONL |
 
 初回スキャン（`discover_and_sync`）とライブ監視（`watch_roots`）は同一のディレクトリ集合を対象とする。
 
 ### 各アダプタの解析仕様
 
-6 つのアダプタはそれぞれのログ形式に合わせて以下を解析する。
+7 つのアダプタはそれぞれのログ形式に合わせて以下を解析する。
 
 1. **Codex（`crates/stratum-adapters/src/codex.rs`）**
    - `session_meta`、`turn_context`、`response_item`（`message`、`reasoning`、`function_call`、`custom_tool_call`、各種出力、`compaction`）、`event_msg`、`token_usage_record` を解析する。
@@ -65,6 +66,10 @@ Stratum は macOS、Windows、Linux 上で 6 種類の AI コーディングエ�
    - Zstandard 圧縮された v3 JSONL（`session.v3.jsonl.zstd`）をストリーム復号する。複数行にまたがる JSON オブジェクト、改行を挟まない連結 Zstd フレーム、書き込み途中の不完全な末尾フレームを許容する。
    - `user/message`、`system/message`、`assistant/message`（`reasoning-chunks`、`text-chunks`、`tool-call-chunks`）、`tool/call`、`tool/result`、`session/title`、`model/selection`、`session/end`、`session/error`、承認および再試行の状態イベントを解析する。
    - 委譲ツールまたはその出力に明示的な `childSessionId` がある場合に限り `SubagentSpawn` エッジを生成し、`claude -p` や `codex exec` といった他ハーネスのシェル実行を DSH の子セッションと誤認しない。
+
+7. **Cursor（`crates/stratum-adapters/src/cursor.rs`）**
+   - 変更時にファイル全体を再読込する。末尾に改行がなくても完全な JSON は取り込む。プロジェクト名のハッシュと親子の UUID で履歴を区別する。
+   - `user_query`、アシスタントの本文、ツール呼び出し、`turn_ended` の状態を読み取る。開始時刻には最初の有効なプロンプト時刻を使い、取得できない場合はファイル更新時刻で代用する。所要時間、モデル、トークン数、ツール結果、作業ディレクトリは推定しない。`chats/*/*/store.db` は対象外。
 
 ## Hugging Face データセットのインポートとエクスポート
 

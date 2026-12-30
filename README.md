@@ -8,7 +8,7 @@ Stratum is a local desktop application built with Rust and Tauri v2 for reasonin
 
 ## Supported Harnesses and Datasets
 
-Stratum automatically discovers and watches local logs from six coding-agent harnesses, alongside local Hugging Face-compatible datasets.
+Stratum automatically discovers and watches local logs from seven coding-agent harnesses, alongside local Hugging Face-compatible datasets.
 
 | Source | Auto-Discovered Locations | Format & Ingestion Mode |
 | --- | --- | --- |
@@ -18,6 +18,7 @@ Stratum automatically discovers and watches local logs from six coding-agent har
 | **Pi Coding Agent** | `~/.pi/agent/sessions/**/*.jsonl` | Append-only v3 JSONL |
 | **mini-swe-agent** | `<data_dir>/mini-swe-agent/**/*.traj.json`, `~/.mini-swe-agent/**/*.traj.json` | v1 & v2 snapshot JSON |
 | **DeepSeek Harness** | `~/.dsh/sessions/**/session.v3.jsonl.zstd` | Streaming Zstandard v3 JSONL |
+| **Cursor** | `~/.cursor/projects/<project>/agent-transcripts/<id>/<id>.jsonl`, `.../subagents/<child>.jsonl` | Snapshot JSONL |
 | **Hugging Face Datasets** | Drag-and-drop or manual import (plus bundled 10-trace SWE sample) | `.jsonl`, `.json`, `.jsonl.gz`, `.json.gz`, `.jsonl.zst`, `.json.zst`, `.parquet` |
 
 `<data_dir>` resolves to `$XDG_DATA_HOME` (when absolute) and `~/.local/share` on macOS and Linux, and adds `%LOCALAPPDATA%` and `%APPDATA%` on Windows. Home directory resolution uses `$HOME` on Unix and `%USERPROFILE%` (or `%HOMEDRIVE%%HOMEPATH%`) on Windows. See [docs/harnesses-and-datasets.md](docs/harnesses-and-datasets.md) for full path rules, supported dataset schemas, and secret redaction details.
@@ -184,4 +185,4 @@ Stratum is licensed under the **GNU Affero General Public License v3.0** (`AGPL-
 
 ## Trademarks
 
-Stratum is an independent open-source project and is not affiliated with, endorsed by, or sponsored by OpenAI, Anthropic, Anomaly/OpenCode, Earendil Works, Princeton/SWE-agent, DeepSeek, or Hugging Face. All product names, logos, and brands displayed in the interface are the property of their respective owners and are used solely to identify compatible trajectory formats and harnesses.
+Stratum is an independent open-source project and is not affiliated with, endorsed by, or sponsored by OpenAI, Anthropic, Anomaly/OpenCode, Earendil Works, Princeton/SWE-agent, DeepSeek, Anysphere, or Hugging Face. All product names, logos, and brands displayed in the interface are the property of their respective owners and are used solely to identify compatible trajectory formats and harnesses.
