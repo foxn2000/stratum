@@ -65,7 +65,8 @@ Both initial discovery (`discover_and_sync`) and the live watcher (`watch_roots`
 
 7. **Cursor (`crates/stratum-adapters/src/cursor.rs`)**
    - Opens a private copy of `store.db` and its WAL (512 MiB combined limit) read-only. Follows the latest root through earlier segments and current messages in order. Reads available reasoning text, tool calls and results, creation time and last-used model. Uses `meta.json` for the working directory and title when available.
-   - Matches transcripts by UUID, using the working directory to disambiguate reused UUIDs. Falls back to JSONL for missing or unreadable databases. When both exist, SQLite takes precedence and matching messages or calls anchor JSONL gap filling. Preserves transcript parent links and turn status. Start time falls back from creation time to prompt timestamps and then transcript modification time.
+   - Matches transcripts by UUID and project. When the working directory is unknown, pairs only unambiguous matches. If a transcript appears or disappears, the next sync replaces the previous session and its bookmark together.
+   - Uses JSONL when the database is missing or malformed. A temporary copy failure leaves the previous snapshot intact for retry. SQLite takes precedence when histories disagree. JSONL fills gaps only when it contains the SQLite prompts, replies and calls in order. Parent links and turn status come from the transcript. Start time falls back from creation time to prompt timestamps and then transcript modification time.
 
 ## Hugging Face Dataset Import and Export
 
