@@ -120,7 +120,7 @@ cargo run --manifest-path src-tauri/Cargo.toml
 
 ```sh
 pnpm --dir ui install --frozen-lockfile
-pnpm dlx @tauri-apps/cli@2 build --config src-tauri/tauri.release.conf.json --bundles app
+pnpm dlx @tauri-apps/cli@2 build --features custom-protocol --config src-tauri/tauri.release.conf.json --bundles app
 # ローカル実行用のアドホック署名（必要な場合）
 codesign --force --deep --sign - target/release/bundle/macos/Stratum.app
 ```
@@ -145,7 +145,7 @@ cargo build --release --manifest-path src-tauri/Cargo.toml --features custom-pro
 ./target/release/stratum
 ```
 
-Tauri v2 CLI（`pnpm dlx @tauri-apps/cli@2 build --config src-tauri/tauri.release.conf.json`）を使うと、プラットフォーム別の配布パッケージ（`.dmg`、`.msi`、NSIS `.exe`、`.deb`、`.AppImage`）を `target/release/bundle/` 配下へ出力できる。
+Tauri v2 CLI（`pnpm dlx @tauri-apps/cli@2 build --features custom-protocol --config src-tauri/tauri.release.conf.json`）を使うと、プラットフォーム別の配布パッケージ（`.dmg`、`.msi`、NSIS `.exe`、`.deb`、`.AppImage`）を `target/release/bundle/` 配下へ出力できる。
 
 ### テストと検証
 

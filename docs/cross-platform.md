@@ -70,11 +70,11 @@ Standalone release binaries embed the built `ui/dist` assets via the `custom-pro
 
 ```sh
 pnpm --dir ui install --frozen-lockfile
-pnpm dlx @tauri-apps/cli@2 build --config src-tauri/tauri.release.conf.json --bundles app
+pnpm dlx @tauri-apps/cli@2 build --features custom-protocol --config src-tauri/tauri.release.conf.json --bundles app
 ```
 
 - Output bundle: `target/release/bundle/macos/Stratum.app` (application identifier `app.stratum.desktop`, icon `src-tauri/icons/icon.icns`).
-- To build a `.dmg` installer as well, run `pnpm dlx @tauri-apps/cli@2 build --config src-tauri/tauri.release.conf.json` (or `--bundles dmg`).
+- To build a `.dmg` installer as well, run `pnpm dlx @tauri-apps/cli@2 build --features custom-protocol --config src-tauri/tauri.release.conf.json` (or `--bundles dmg`).
 - To run an unsigned local build without Gatekeeper prompts on your own machine, apply an ad-hoc signature and copy it to `/Applications`:
 
   ```sh
@@ -95,7 +95,7 @@ cargo build --release --manifest-path src-tauri/Cargo.toml --features custom-pro
 ```
 
 - Release builds enable `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` so `stratum.exe` launches as a native GUI application without a console window, embedding the seven-size `src-tauri/icons/icon.ico` resource.
-- To create Windows installers (`.msi` / NSIS `.exe`), run `pnpm dlx @tauri-apps/cli@2 build --config src-tauri/tauri.release.conf.json`.
+- To create Windows installers (`.msi` / NSIS `.exe`), run `pnpm dlx @tauri-apps/cli@2 build --features custom-protocol --config src-tauri/tauri.release.conf.json`.
 
 ### Linux (`.deb` and `.AppImage`)
 
@@ -106,7 +106,7 @@ cargo build --release --manifest-path src-tauri/Cargo.toml --features custom-pro
 ./target/release/stratum
 ```
 
-- To produce `.deb` and `.AppImage` packages, run `pnpm dlx @tauri-apps/cli@2 build --config src-tauri/tauri.release.conf.json`.
+- To produce `.deb` and `.AppImage` packages, run `pnpm dlx @tauri-apps/cli@2 build --features custom-protocol --config src-tauri/tauri.release.conf.json`.
 - Launch the desktop binary inside an X11 or Wayland graphical session.
 
 ## CLI Build, Sidecar Bundling, and Artifacts
@@ -155,7 +155,7 @@ The `custom-protocol` feature requires the generated `ui/dist` assets; a clean c
 The release configuration also adds `node ../scripts/prepare-cli.mjs` to the Tauri `beforeBuildCommand`. Therefore, a Tauri CLI bundle build with that configuration builds the frontend and stages the sidecar automatically:
 
 ```sh
-pnpm dlx @tauri-apps/cli@2 build --config src-tauri/tauri.release.conf.json
+pnpm dlx @tauri-apps/cli@2 build --features custom-protocol --config src-tauri/tauri.release.conf.json
 ```
 
 For a direct Cargo build in PowerShell, set the configuration with `$env:TAURI_CONFIG = Get-Content src-tauri/tauri.release.conf.json -Raw` after building `ui/dist` and staging the CLI. The bundled CLI is located next to `stratum` or `stratum.exe`; on macOS it is `Stratum.app/Contents/MacOS/stratum-cli`. For AppImage use, prefer the standalone CLI artifact or `cargo install` rather than adding a temporary AppImage mount to `PATH`.

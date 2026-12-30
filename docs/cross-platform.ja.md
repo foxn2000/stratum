@@ -70,11 +70,11 @@ Cargo の `custom-protocol` 機能（`src-tauri/Cargo.toml`）を有効にして
 
 ```sh
 pnpm --dir ui install --frozen-lockfile
-pnpm dlx @tauri-apps/cli@2 build --config src-tauri/tauri.release.conf.json --bundles app
+pnpm dlx @tauri-apps/cli@2 build --features custom-protocol --config src-tauri/tauri.release.conf.json --bundles app
 ```
 
 - 出力バンドルは `target/release/bundle/macos/Stratum.app` である（アプリ識別子 `app.stratum.desktop`、アイコン `src-tauri/icons/icon.icns`）。
-- `.dmg` インストーラを作成する場合は `pnpm dlx @tauri-apps/cli@2 build --config src-tauri/tauri.release.conf.json`（または `--bundles dmg`）を実行する。
+- `.dmg` インストーラを作成する場合は `pnpm dlx @tauri-apps/cli@2 build --features custom-protocol --config src-tauri/tauri.release.conf.json`（または `--bundles dmg`）を実行する。
 - 未署名のローカルビルドを手元の端末で実行する場合は、アドホック署名を付与して `/Applications` へ配置する。
 
   ```sh
@@ -95,7 +95,7 @@ cargo build --release --manifest-path src-tauri/Cargo.toml --features custom-pro
 ```
 
 - リリースビルドでは `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` が有効になり、`stratum.exe` はコンソールウィンドウを開かずにネイティブ GUI アプリとして起動する。7 サイズを収めた `src-tauri/icons/icon.ico` も実行ファイルに埋め込まれる。
-- `.msi` や NSIS `.exe` インストーラを生成する場合は `pnpm dlx @tauri-apps/cli@2 build --config src-tauri/tauri.release.conf.json` を実行する。
+- `.msi` や NSIS `.exe` インストーラを生成する場合は `pnpm dlx @tauri-apps/cli@2 build --features custom-protocol --config src-tauri/tauri.release.conf.json` を実行する。
 
 ### Linux（`.deb` と `.AppImage`）
 
@@ -106,7 +106,7 @@ cargo build --release --manifest-path src-tauri/Cargo.toml --features custom-pro
 ./target/release/stratum
 ```
 
-- `.deb` および `.AppImage` パッケージを作成する場合は `pnpm dlx @tauri-apps/cli@2 build --config src-tauri/tauri.release.conf.json` を実行する。
+- `.deb` および `.AppImage` パッケージを作成する場合は `pnpm dlx @tauri-apps/cli@2 build --features custom-protocol --config src-tauri/tauri.release.conf.json` を実行する。
 - デスクトップバイナリは X11 または Wayland のグラフィカルセッション内で起動する。
 
 ## CLI のビルド、sidecar 同梱、アーティファクト
@@ -155,7 +155,7 @@ TAURI_CONFIG="$(cat src-tauri/tauri.release.conf.json)" \
 このリリース設定は Tauri の `beforeBuildCommand` に `node ../scripts/prepare-cli.mjs` も追加する。そのため、同じ設定で Tauri CLI のバンドルビルドを実行すると、フロントエンドのビルドと sidecar のステージングを自動的に行う。
 
 ```sh
-pnpm dlx @tauri-apps/cli@2 build --config src-tauri/tauri.release.conf.json
+pnpm dlx @tauri-apps/cli@2 build --features custom-protocol --config src-tauri/tauri.release.conf.json
 ```
 
 PowerShell で直接 Cargo をビルドする場合は、`ui/dist` の生成と CLI のステージング後に `$env:TAURI_CONFIG = Get-Content src-tauri/tauri.release.conf.json -Raw` を実行して設定する。同梱 CLI は `stratum` または `stratum.exe` の隣に配置され、macOS では `Stratum.app/Contents/MacOS/stratum-cli` になる。AppImage で使う場合は、一時マウントを `PATH` に追加せず、単体 CLI アーティファクトまたは `cargo install` を使う。

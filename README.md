@@ -117,7 +117,7 @@ Release compilation requires `--features custom-protocol`; a compile-time guard 
 
 ```sh
 pnpm --dir ui install --frozen-lockfile
-pnpm dlx @tauri-apps/cli@2 build --config src-tauri/tauri.release.conf.json --bundles app
+pnpm dlx @tauri-apps/cli@2 build --features custom-protocol --config src-tauri/tauri.release.conf.json --bundles app
 # Optional local ad-hoc signature for running the unsigned bundle locally:
 codesign --force --deep --sign - target/release/bundle/macos/Stratum.app
 ```
@@ -142,7 +142,7 @@ cargo build --release --manifest-path src-tauri/Cargo.toml --features custom-pro
 ./target/release/stratum
 ```
 
-With the Tauri v2 CLI (`pnpm dlx @tauri-apps/cli@2 build --config src-tauri/tauri.release.conf.json`), platform installers (`.dmg`, `.msi`/NSIS `.exe`, `.deb`, `.AppImage`) are written under `target/release/bundle/`.
+With the Tauri v2 CLI (`pnpm dlx @tauri-apps/cli@2 build --features custom-protocol --config src-tauri/tauri.release.conf.json`), platform installers (`.dmg`, `.msi`/NSIS `.exe`, `.deb`, `.AppImage`) are written under `target/release/bundle/`.
 
 ### Testing and Verification
 
