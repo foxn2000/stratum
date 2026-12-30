@@ -205,6 +205,9 @@ pub fn watch_sessions(
                     }) {
                         continue;
                     }
+                    let Ok(pairs) = crate::sync::cursor_pairs(&writer, adapter.as_ref()) else {
+                        continue;
+                    };
                     let Ok(files) = adapter.discover() else {
                         continue;
                     };
@@ -232,6 +235,7 @@ pub fn watch_sessions(
                         &writer,
                         adapter.as_ref(),
                         files,
+                        &pairs,
                         false,
                         &mut report,
                         &mut updated,

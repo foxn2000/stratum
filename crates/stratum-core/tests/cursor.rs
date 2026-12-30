@@ -4,10 +4,14 @@ use serde_json::json;
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 use stratum_adapters::cursor::Cursor;
-use stratum_core::Store;
-use stratum_types::{EventKind, HarnessAdapter, SessionFilter, SessionStatus, ToolCategory};
+use stratum_core::{discover_and_sync, Store};
+use stratum_types::{
+    EventKind, HarnessAdapter, HarnessKind, ParseBatch, SessionFilter, SessionStatus,
+    SessionSummary, ToolCategory,
+};
 
 const ID: &str = "00000000-0000-4000-8000-000000000001";
 const LOG: &str = include_str!("../../../fixtures/cursor/session.jsonl");
@@ -325,5 +329,96 @@ fn does_not_downgrade_a_snapshot_on_a_copy_error() -> Result<()> {
     assert!(cursor.parse(&log, 0, &[]).is_err());
     fs::rename(hidden, path)?;
     assert_eq!(cursor.parse(&log, 0, &[])?.sessions[0].events.len(), 5);
+    Ok(())
+}
+
+// Lets another scan finish between this adapter's file list and its first read.
+struct Overtaken<F> {
+    inner: Cursor,
+    other_scan: F,
+}
+
+impl<F: Fn() + Send + Sync> HarnessAdapter for Overtaken<F> {
+    fn harness(&self) -> HarnessKind {
+        self.inner.harness()
+    }
+    fn discover(&self) -> Result<Vec<PathBuf>> {
+        let files = self.inner.discover();
+        (self.other_scan)();
+        files
+    }
+    fn snapshot_inputs(&self, path: &Path) -> Vec<PathBuf> {
+        self.inner.snapshot_inputs(path)
+    }
+    fn parse(&self, path: &Path, offset: u64, previous: &[SessionSummary]) -> Result<ParseBatch> {
+        self.inner.parse(path, offset, previous)
+    }
+}
+
+#[test]
+fn an_older_file_list_never_undoes_a_newer_pair() -> Result<()> {
+    // An empty transcript takes another path: it has no session to write.
+    for (database_first, log) in [(true, LOG), (false, LOG), (false, "")] {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().to_owned();
+        let write_log = move |root: &Path| -> Result<()> {
+            let dir = root.join(
+                "projects/demo/agent-transcripts/00000000-0000-4000-8000-000000000002/subagents",
+            );
+            fs::create_dir_all(&dir)?;
+            Ok(fs::write(dir.join(format!("{ID}.jsonl")), log)?)
+        };
+        if database_first {
+            database(&root, "workspace", "/demo")?;
+        } else {
+            write_log(&root)?;
+        }
+        let store = Arc::new(Mutex::new(Store::open(":memory:")?));
+        let scan_into = {
+            let root = root.clone();
+            move |store: &Mutex<Store>| {
+                let adapters: [Box<dyn HarnessAdapter>; 1] = [Box::new(Cursor::new(root.clone()))];
+                discover_and_sync(store, &adapters, false, |_| {})
+            }
+        };
+        let other_scan = {
+            let (root, store, scan_into) = (root.clone(), store.clone(), scan_into.clone());
+            move || {
+                if database_first {
+                    write_log(&root).unwrap();
+                } else {
+                    database(&root, "workspace", "/demo").unwrap();
+                }
+                let report = scan_into(&store);
+                assert_eq!((report.updated, report.errors.len()), (1, 0));
+            }
+        };
+        let overtaken: [Box<dyn HarnessAdapter>; 1] = [Box::new(Overtaken {
+            inner: Cursor::new(root),
+            other_scan,
+        })];
+        let report = discover_and_sync(&store, &overtaken, false, |_| {});
+        assert_eq!((report.updated, report.errors.len()), (0, 1));
+
+        let sessions = |store: &Mutex<Store>| -> Result<Vec<_>> {
+            let store = store.lock().unwrap();
+            let listed = store.list_sessions(&SessionFilter::default())?.sessions;
+            listed
+                .into_iter()
+                .map(|s| {
+                    let events = store.session_for_export(&s.id)?.events.len();
+                    Ok((s.id, s.parent_session_id, events))
+                })
+                .collect()
+        };
+        let fresh = Mutex::new(Store::open(":memory:")?);
+        scan_into(&fresh);
+        let expected = sessions(&fresh)?;
+        assert_eq!(expected.len(), 1);
+        assert_eq!(sessions(&store)?, expected);
+        let report = scan_into(&store);
+        assert_eq!((report.updated, report.errors.len()), (0, 0));
+        assert_eq!(sessions(&store)?, expected);
+    }
     Ok(())
 }

@@ -144,8 +144,25 @@ fn cursor(db: &Connection, source: &str) -> Result<Option<(Stamp, u64)>> {
         .optional()?)
 }
 
+/// Indexed Cursor pairs, database to transcript. Read them before listing files:
+/// a pair that another scan adds later is newer than the list.
+pub(crate) fn cursor_pairs(
+    writer: &Mutex<impl BorrowMut<Store>>,
+    adapter: &dyn HarnessAdapter,
+) -> Result<HashMap<String, String>> {
+    if adapter.harness() != HarnessKind::Cursor {
+        return Ok(HashMap::new());
+    }
+    let mut guard = lock_writer(writer)?;
+    let db = &(*guard).borrow_mut().db;
+    let mut stmt = db.prepare_cached("SELECT database_path,transcript_path FROM cursor_pairs")?;
+    let pairs = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(pairs.collect::<rusqlite::Result<_>>()?)
+}
+
 // A plan owns the cursor snapshot. No connection or mutex guard crosses into parse.
 struct Plan {
+    harness: HarnessKind,
     source: String,
     inputs: Vec<PathBuf>,
     stamp: Stamp,
@@ -153,6 +170,8 @@ struct Plan {
     offset: u64,
     previous: Vec<SessionSummary>,
     database: Option<DatabaseReader>,
+    /// The Cursor pair that contained this file before discovery.
+    pair: Option<(String, String)>,
 }
 
 impl Plan {
@@ -167,6 +186,7 @@ impl Plan {
         (stamp, inputs): (Stamp, Vec<PathBuf>),
         adapter: &dyn HarnessAdapter,
         force: bool,
+        pairs: &HashMap<String, String>,
     ) -> Result<Option<Self>> {
         let source = path
             .to_str()
@@ -195,6 +215,7 @@ impl Plan {
             }
         }
         Ok(Some(Self {
+            harness: adapter.harness(),
             source: source.into(),
             inputs,
             stamp,
@@ -202,6 +223,10 @@ impl Plan {
             offset,
             previous,
             database: adapter.database_reader(path),
+            pair: pairs
+                .iter()
+                .find(|(database, transcript)| *database == source || *transcript == source)
+                .map(|(database, transcript)| (database.clone(), transcript.clone())),
         }))
     }
 
@@ -234,6 +259,28 @@ impl Plan {
         Ok(())
     }
 
+    // Another scan may have found this file's counterpart after we listed ours.
+    // Neither file's stamp shows that, so an older list must not split the pair.
+    fn check_pair(&self, db: &Connection) -> Result<()> {
+        if self.harness != HarnessKind::Cursor
+            || self.inputs.iter().any(|p| p.ends_with("store.db"))
+        {
+            return Ok(());
+        }
+        let pair = db
+            .prepare_cached(
+                "SELECT database_path,transcript_path FROM cursor_pairs
+                 WHERE ?1 IN (database_path,transcript_path)",
+            )?
+            .query_row([&self.source], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        ensure!(
+            pair.is_none() || pair == self.pair,
+            "Cursor files were paired during discovery, retry on next sync"
+        );
+        Ok(())
+    }
+
     fn write(&self, db: &Connection, batch: ParseBatch) -> Result<Option<Vec<String>>> {
         self.check_source()?;
         // The watcher or another scan may have advanced the cursor during parsing.
@@ -247,6 +294,7 @@ impl Plan {
             }
             anyhow::bail!("cursor changed during parse, retry on next sync");
         }
+        self.check_pair(db)?;
         if self.offset == 0 {
             db.prepare_cached("DELETE FROM sessions WHERE source_path=?")?
                 .execute([&self.source])?;
@@ -444,12 +492,14 @@ impl Store {
         path: &Path,
         force: bool,
     ) -> Result<Option<Vec<String>>> {
+        let pairs = cursor_pairs(&Mutex::new(&mut *self), adapter)?;
         let Some(plan) = Plan::new(
             &self.db,
             path,
             Plan::snapshot(adapter, path)?,
             adapter,
             force,
+            &pairs,
         )?
         else {
             return Ok(None);
@@ -501,11 +551,12 @@ fn scan(
 ) -> SyncReport {
     let mut report = SyncReport::default();
     for adapter in adapters {
-        let result = adapter.discover().and_then(|paths| {
+        let result = cursor_pairs(writer, adapter.as_ref()).and_then(|pairs| {
             sync_paths(
                 writer,
                 adapter.as_ref(),
-                paths,
+                adapter.discover()?,
+                &pairs,
                 force,
                 &mut report,
                 &mut updated,
@@ -573,6 +624,7 @@ pub(crate) fn sync_paths(
     writer: &Mutex<impl BorrowMut<Store>>,
     adapter: &dyn HarnessAdapter,
     paths: Vec<PathBuf>,
+    pairs: &HashMap<String, String>,
     force: bool,
     report: &mut SyncReport,
     updated: &mut impl FnMut(String),
@@ -588,7 +640,7 @@ pub(crate) fn sync_paths(
         let mut guard = lock_writer(writer)?;
         let db = &(*guard).borrow_mut().db;
         for (path, stamp) in paths.iter().zip(stamps) {
-            match stamp.and_then(|stamp| Plan::new(db, path, stamp, adapter, force)) {
+            match stamp.and_then(|stamp| Plan::new(db, path, stamp, adapter, force, pairs)) {
                 Ok(Some(plan)) => plans.push(plan),
                 Ok(None) => report.skipped += 1,
                 Err(err) => report.errors.push(format!("{}: {err}", path.display())),
@@ -759,6 +811,7 @@ mod tests {
             &writer,
             &probe,
             paths.to_vec(),
+            &HashMap::new(),
             false,
             &mut report,
             &mut |_| {
@@ -819,6 +872,7 @@ mod tests {
             &writer,
             &Codex(root.into()),
             paths.to_vec(),
+            &HashMap::new(),
             false,
             &mut report,
             &mut |_| panic!("stale update"),
