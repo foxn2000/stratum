@@ -26,7 +26,7 @@ All adapters resolve user directories through `stratum_types::home_dir()` and `s
 | **Pi Coding Agent** | `pi:` | `~/.pi/agent/sessions/**/*.jsonl` | `%USERPROFILE%\.pi\agent\sessions\**\*.jsonl` | Append-only v3 JSONL |
 | **mini-swe-agent** | `mini_swe_agent:` | `$XDG_DATA_HOME/mini-swe-agent/**/*.traj.json`<br>`~/.local/share/mini-swe-agent/**/*.traj.json`<br>`~/.mini-swe-agent/**/*.traj.json` | `%LOCALAPPDATA%\mini-swe-agent\**\*.traj.json`<br>`%APPDATA%\mini-swe-agent\**\*.traj.json`<br>`%USERPROFILE%\.local\share\mini-swe-agent\**\*.traj.json`<br>`%USERPROFILE%\.mini-swe-agent\**\*.traj.json` | Snapshot JSON |
 | **DeepSeek Harness** | `dsh:` | `~/.dsh/sessions/**/session.v3.jsonl.zstd` | `%USERPROFILE%\.dsh\sessions\**\session.v3.jsonl.zstd` | Snapshot Zstd v3 JSONL |
-| **Cursor** | `cursor:` | `~/.cursor/projects/<project>/agent-transcripts/<id>/<id>.jsonl`<br>`.../subagents/<child>.jsonl` | `%USERPROFILE%\.cursor\projects\<project>\agent-transcripts\<id>\<id>.jsonl`<br>`...\subagents\<child>.jsonl` | Snapshot JSONL |
+| **Cursor** | `cursor:` | `~/.cursor/chats/<workspace>/<id>/store.db`<br>`~/.cursor/projects/<project>/agent-transcripts/<id>/<id>.jsonl`<br>`.../subagents/<child>.jsonl` | `%USERPROFILE%\.cursor\chats\<workspace>\<id>\store.db`<br>`%USERPROFILE%\.cursor\projects\<project>\agent-transcripts\<id>\<id>.jsonl`<br>`...\subagents\<child>.jsonl` | SQLite snapshot with JSONL fallback |
 
 Both initial discovery (`discover_and_sync`) and the live watcher (`watch_roots`) monitor the exact same directories.
 
@@ -64,8 +64,8 @@ Both initial discovery (`discover_and_sync`) and the live watcher (`watch_roots`
    - Emits exact `SubagentSpawn` edges when a delegation call or its result contains an explicit `childSessionId` (without misclassifying foreign shell calls such as `claude -p` or `codex exec` as DSH children).
 
 7. **Cursor (`crates/stratum-adapters/src/cursor.rs`)**
-   - Re-reads changed transcripts, including complete final records without a newline. A project hash and the parent and child UUIDs distinguish transcripts across workspaces.
-   - Reads `user_query`, assistant text, tool calls and `turn_ended` status. The earliest parsed prompt timestamp supplies the start time, falling back to file modification time. Duration, model, token usage, tool results and working directory are not inferred. The adapter skips `chats/*/*/store.db`.
+   - Opens a private copy of `store.db` and its WAL (512 MiB combined limit) read-only. Follows the latest root through earlier segments and current messages in order. Reads available reasoning text, tool calls and results, creation time and last-used model. Uses `meta.json` for the working directory and title when available.
+   - Matches transcripts by UUID, using the working directory to disambiguate reused UUIDs. Falls back to JSONL for missing or unreadable databases. When both exist, SQLite takes precedence and matching messages or calls anchor JSONL gap filling. Preserves transcript parent links and turn status. Start time falls back from creation time to prompt timestamps and then transcript modification time.
 
 ## Hugging Face Dataset Import and Export
 

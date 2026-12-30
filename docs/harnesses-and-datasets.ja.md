@@ -28,7 +28,7 @@ Stratum は macOS、Windows、Linux 上で 7 種類の AI コーディングエ�
 | **Pi Coding Agent** | `pi:` | `~/.pi/agent/sessions/**/*.jsonl` | `%USERPROFILE%\.pi\agent\sessions\**\*.jsonl` | 追記型 v3 JSONL |
 | **mini-swe-agent** | `mini_swe_agent:` | `$XDG_DATA_HOME/mini-swe-agent/**/*.traj.json`<br>`~/.local/share/mini-swe-agent/**/*.traj.json`<br>`~/.mini-swe-agent/**/*.traj.json` | `%LOCALAPPDATA%\mini-swe-agent\**\*.traj.json`<br>`%APPDATA%\mini-swe-agent\**\*.traj.json`<br>`%USERPROFILE%\.local\share\mini-swe-agent\**\*.traj.json`<br>`%USERPROFILE%\.mini-swe-agent\**\*.traj.json` | スナップショット JSON |
 | **DeepSeek Harness** | `dsh:` | `~/.dsh/sessions/**/session.v3.jsonl.zstd` | `%USERPROFILE%\.dsh\sessions\**\session.v3.jsonl.zstd` | スナップショット Zstd v3 JSONL |
-| **Cursor** | `cursor:` | `~/.cursor/projects/<project>/agent-transcripts/<id>/<id>.jsonl`<br>`.../subagents/<child>.jsonl` | `%USERPROFILE%\.cursor\projects\<project>\agent-transcripts\<id>\<id>.jsonl`<br>`...\subagents\<child>.jsonl` | スナップショット JSONL |
+| **Cursor** | `cursor:` | `~/.cursor/chats/<workspace>/<id>/store.db`<br>`~/.cursor/projects/<project>/agent-transcripts/<id>/<id>.jsonl`<br>`.../subagents/<child>.jsonl` | `%USERPROFILE%\.cursor\chats\<workspace>\<id>\store.db`<br>`%USERPROFILE%\.cursor\projects\<project>\agent-transcripts\<id>\<id>.jsonl`<br>`...\subagents\<child>.jsonl` | SQLite 優先、JSONL で補完 |
 
 初回スキャン（`discover_and_sync`）とライブ監視（`watch_roots`）は同一のディレクトリ集合を対象とする。
 
@@ -68,8 +68,8 @@ Stratum は macOS、Windows、Linux 上で 7 種類の AI コーディングエ�
    - 委譲ツールまたはその出力に明示的な `childSessionId` がある場合に限り `SubagentSpawn` エッジを生成し、`claude -p` や `codex exec` といった他ハーネスのシェル実行を DSH の子セッションと誤認しない。
 
 7. **Cursor（`crates/stratum-adapters/src/cursor.rs`）**
-   - 変更時にファイル全体を再読込する。末尾に改行がなくても完全な JSON は取り込む。プロジェクト名のハッシュと親子の UUID で履歴を区別する。
-   - `user_query`、アシスタントの本文、ツール呼び出し、`turn_ended` の状態を読み取る。開始時刻には最初の有効なプロンプト時刻を使い、取得できない場合はファイル更新時刻で代用する。所要時間、モデル、トークン数、ツール結果、作業ディレクトリは推定しない。`chats/*/*/store.db` は対象外。
+   - `store.db` と WAL の一時コピー（合計 512 MiB まで）を読み取り専用で開く。最新のルートから参照される過去の区間と現在のメッセージを順に取り込み、本文がある推論、ツール呼び出しと結果、作成日時、最後に使ったモデルを取得する。`meta.json` に作業ディレクトリとタイトルがあれば利用する。
+   - UUID で JSONL と対応付け、同じ UUID が複数あれば作業ディレクトリも照合する。DB がない場合や解析できない場合は JSONL を使う。両方がある場合は SQLite を優先し、一致する発言やツール呼び出しを基準に欠落部分を補う。JSONL の親子関係と終了状態を保持する。開始時刻は作成日時、プロンプト時刻、ファイル更新時刻の順に採用する。
 
 ## Hugging Face データセットのインポートとエクスポート
 
