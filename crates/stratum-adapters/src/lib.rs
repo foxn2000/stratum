@@ -61,6 +61,7 @@ pub fn watch_roots() -> Vec<(HarnessKind, PathBuf)> {
             (ClaudeCode, home.join(".claude/projects")),
             (Pi, home.join(".pi/agent/sessions")),
             (Cursor, home.join(".cursor/projects")),
+            (Cursor, home.join(".cursor/chats")),
             (DeepseekHarness, home.join(".dsh/sessions")),
         ]);
     }
@@ -80,7 +81,7 @@ pub fn registry() -> Vec<Box<dyn HarnessAdapter>> {
     adapters.push(Box::new(mini_swe::MiniSweAgentAdapter));
     adapters.push(Box::new(dsh::DeepSeekHarnessAdapter));
     if let Some(home) = home_dir() {
-        adapters.push(Box::new(cursor::Cursor(home.join(".cursor"))));
+        adapters.push(Box::new(cursor::Cursor::new(home.join(".cursor"))));
     }
     adapters
 }

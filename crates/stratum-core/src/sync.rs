@@ -20,14 +20,32 @@ pub(crate) fn database_changed(path: &Path, modified_ns: i64) -> bool {
 }
 
 #[derive(PartialEq)]
-struct Stamp {
+pub(super) struct Stamp {
     modified_ns: i64,
     size: u64,
     file_id: i64,
 }
 
 impl Stamp {
-    fn read(path: &Path) -> Result<Self> {
+    // A multi-file snapshot must be invalidated even when the newest file
+    // hasn't changed (e.g. a transcript catches up with the database).
+    fn snapshot(path: &Path, inputs: &[PathBuf]) -> Result<Self> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut stamp = Self::read(path)?;
+        if !inputs.is_empty() {
+            let mut hash = DefaultHasher::new();
+            stamp.file_id.hash(&mut hash);
+            for input in inputs {
+                input.hash(&mut hash);
+                let other = Self::read(input)?;
+                (other.modified_ns, other.size, other.file_id).hash(&mut hash);
+            }
+            stamp.file_id = hash.finish() as i64;
+        }
+        Ok(stamp)
+    }
+
+    pub(super) fn read(path: &Path) -> Result<Self> {
         let name = path
             .file_name()
             .unwrap_or_default()
@@ -128,6 +146,7 @@ fn cursor(db: &Connection, source: &str) -> Result<Option<(Stamp, u64)>> {
 // A plan owns the cursor snapshot. No connection or mutex guard crosses into parse.
 struct Plan {
     source: String,
+    inputs: Vec<PathBuf>,
     stamp: Stamp,
     old: Option<(Stamp, u64)>,
     offset: u64,
@@ -136,10 +155,15 @@ struct Plan {
 }
 
 impl Plan {
+    fn snapshot(adapter: &dyn HarnessAdapter, path: &Path) -> Result<(Stamp, Vec<PathBuf>)> {
+        let inputs = adapter.snapshot_inputs(path);
+        Ok((Stamp::snapshot(path, &inputs)?, inputs))
+    }
+
     fn new(
         db: &Connection,
         path: &Path,
-        stamp: Stamp,
+        (stamp, inputs): (Stamp, Vec<PathBuf>),
         adapter: &dyn HarnessAdapter,
         force: bool,
     ) -> Result<Option<Self>> {
@@ -171,6 +195,7 @@ impl Plan {
         }
         Ok(Some(Self {
             source: source.into(),
+            inputs,
             stamp,
             old,
             offset,
@@ -187,7 +212,7 @@ impl Plan {
             "invalid parser offset"
         );
         ensure!(
-            self.stamp == Stamp::read(path)?,
+            self.stamp == Stamp::snapshot(path, &self.inputs)?,
             "source changed during parse, retry on next sync"
         );
         for session in &mut batch.sessions {
@@ -202,7 +227,7 @@ impl Plan {
 
     fn check_source(&self) -> Result<()> {
         ensure!(
-            Stamp::read(Path::new(&self.source))? == self.stamp,
+            Stamp::snapshot(Path::new(&self.source), &self.inputs)? == self.stamp,
             "source changed before commit, retry on next sync"
         );
         Ok(())
@@ -353,7 +378,14 @@ impl Store {
         path: &Path,
         force: bool,
     ) -> Result<Option<Vec<String>>> {
-        let Some(plan) = Plan::new(&self.db, path, Stamp::read(path)?, adapter, force)? else {
+        let Some(plan) = Plan::new(
+            &self.db,
+            path,
+            Plan::snapshot(adapter, path)?,
+            adapter,
+            force,
+        )?
+        else {
             return Ok(None);
         };
         if let Some(read) = plan.database {
@@ -486,7 +518,7 @@ pub(crate) fn sync_paths(
     // Bound the previous summaries retained for append scans as well as parsed files.
     for paths in paths.chunks(MAX_FILES) {
         let mut plans = Vec::with_capacity(paths.len());
-        let stamps: Vec<_> = paths.iter().map(|p| Stamp::read(p)).collect();
+        let stamps: Vec<_> = paths.iter().map(|p| Plan::snapshot(adapter, p)).collect();
         let mut guard = lock_writer(writer)?;
         let db = &(*guard).borrow_mut().db;
         for (path, stamp) in paths.iter().zip(stamps) {
@@ -528,7 +560,10 @@ fn wave_len(plans: &[Plan]) -> usize {
         }
         let ext = Path::new(&plan.source).extension().and_then(|s| s.to_str());
         bytes = bytes.saturating_add(plan.stamp.size.saturating_sub(plan.offset));
-        if matches!(ext, Some("zstd" | "zst" | "gz")) || bytes > MAX_INPUT_BYTES {
+        if !plan.inputs.is_empty()
+            || matches!(ext, Some("zstd" | "zst" | "gz" | "db"))
+            || bytes > MAX_INPUT_BYTES
+        {
             return i.max(1);
         }
     }

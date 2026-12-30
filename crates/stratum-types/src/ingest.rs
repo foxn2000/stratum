@@ -74,6 +74,10 @@ pub trait HarnessAdapter: Send + Sync {
     fn harness(&self) -> HarnessKind;
     /// Only return known session data files. Never follow links to credentials.
     fn discover(&self) -> Result<Vec<PathBuf>>;
+    /// Other files that participate in the same snapshot and can trigger a refresh.
+    fn snapshot_inputs(&self, _path: &Path) -> Vec<PathBuf> {
+        Vec::new()
+    }
     /// Opt in for append-only logs. Non-seekable and snapshot formats restart at zero.
     fn supports_append(&self) -> bool {
         false

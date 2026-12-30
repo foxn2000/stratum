@@ -3,10 +3,59 @@ use crate::hf_dataset::{
     fits_json_budget, MAX_DECODED_BYTES, MAX_EVENTS, MAX_RECORDS, MAX_RECORD_BYTES,
 };
 use sha2::{Digest, Sha256};
-use std::{io::Read, sync::LazyLock};
+use std::{
+    collections::HashMap,
+    io::Read,
+    sync::{LazyLock, RwLock},
+};
 use time::{format_description, OffsetDateTime};
 
-pub struct Cursor(pub PathBuf);
+mod store;
+
+pub struct Cursor {
+    root: PathBuf,
+    // Use the existing transcript as the stable index key, even as the
+    // corresponding SQLite store appears or disappears.
+    stores: RwLock<HashMap<PathBuf, PathBuf>>,
+}
+
+impl Cursor {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            stores: RwLock::default(),
+        }
+    }
+}
+
+fn valid_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+fn scoped_id(project: &str, parent: &str) -> String {
+    let digest = Sha256::digest(project.as_bytes());
+    let namespace = u64::from_be_bytes(digest[..8].try_into().unwrap());
+    format!("{namespace:016x}:{parent}")
+}
+
+fn cursor_call(id: String, name: String, input: Option<&Value>) -> EventKind {
+    let mut call = util::tool_call(id, name, input);
+    if let EventKind::ToolCall {
+        tool_name,
+        category,
+        ..
+    } = &mut call
+    {
+        if matches!(tool_name.as_str(), "StrReplace" | "Delete") {
+            *category = ToolCategory::FileEdit;
+        }
+    }
+    call
+}
 
 // The same UUID can occur in several projects and as both a root and a child.
 // Keep the encoded project directory private and never guess a cwd from it.
@@ -18,19 +67,10 @@ fn identity(relative: &Path) -> Option<(String, Option<String>)> {
     }
     let parent = parts.next()?.to_str()?;
     let id = relative.file_stem()?.to_str()?;
-    let valid = |s: &str| {
-        s.len() == 36
-            && s.bytes().enumerate().all(|(i, b)| match i {
-                8 | 13 | 18 | 23 => b == b'-',
-                _ => b.is_ascii_hexdigit(),
-            })
-    };
-    if !valid(parent) || !valid(id) {
+    if !valid_uuid(parent) || !valid_uuid(id) {
         return None;
     }
-    let digest = Sha256::digest(project.as_bytes());
-    let namespace = u64::from_be_bytes(digest[..8].try_into().unwrap());
-    let root = format!("{namespace:016x}:{parent}");
+    let root = scoped_id(project, parent);
     match (parts.next()?.to_str()?, parts.next(), parts.next()) {
         (_, None, None) if parent == id => Some((root, None)),
         ("subagents", Some(_), None) => {
@@ -46,16 +86,53 @@ impl HarnessAdapter for Cursor {
     }
 
     fn discover(&self) -> Result<Vec<PathBuf>> {
-        if self.0.is_symlink() {
+        if self.root.is_symlink() {
             return Ok(vec![]);
         }
-        discover_logs(&self.0.join("projects"), |path| identity(path).is_some())
+        let mut files =
+            discover_logs(&self.root.join("projects"), |path| identity(path).is_some())?;
+        let stores = store::pair(&self.root, &mut files)?;
+        *self.stores.write().unwrap() = stores;
+        Ok(files)
     }
 
+    fn snapshot_inputs(&self, path: &Path) -> Vec<PathBuf> {
+        let mut inputs = Vec::new();
+        let stores = self.stores.read().unwrap();
+        let db = stores.get(path).map_or(path, PathBuf::as_path);
+        if db != path {
+            inputs.push(db.to_owned());
+        }
+        if db.ends_with("store.db") {
+            let meta = db.with_file_name("meta.json");
+            if meta.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                inputs.push(meta);
+            }
+        }
+        inputs
+    }
+
+    fn parse(&self, path: &Path, _: u64, _: &[SessionSummary]) -> Result<ParseBatch> {
+        if path.ends_with("store.db") {
+            return store::read(path, None);
+        }
+        let db = self.stores.read().unwrap().get(path).cloned();
+        let log = self.transcript(path);
+        if let Some(db) = db {
+            if let Ok(batch) = store::read(&db, log.as_ref().ok().and_then(|b| b.sessions.first()))
+            {
+                return Ok(batch);
+            }
+        }
+        log
+    }
+}
+
+impl Cursor {
     // Some transcripts end in a complete JSON object without a newline.
     // Rebuild the snapshot on change, including when a partial tail completes.
-    fn parse(&self, path: &Path, _: u64, _: &[SessionSummary]) -> Result<ParseBatch> {
-        let relative = path.strip_prefix(self.0.join("projects"))?;
+    fn transcript(&self, path: &Path) -> Result<ParseBatch> {
+        let relative = path.strip_prefix(self.root.join("projects"))?;
         let (id, parent) =
             identity(relative).ok_or_else(|| anyhow::anyhow!("invalid Cursor path"))?;
         let meta = fs::symlink_metadata(path)?;
@@ -168,21 +245,11 @@ fn ingest(session: &mut ParsedSession, row: &Value) -> Result<()> {
                 let Some(name) = string(&block["name"]) else {
                     continue;
                 };
-                let mut call = util::tool_call(
+                let call = cursor_call(
                     format!("cursor-{}", session.events.len()),
                     name,
                     block.get("input"),
                 );
-                if let EventKind::ToolCall {
-                    tool_name,
-                    category,
-                    ..
-                } = &mut call
-                {
-                    if matches!(tool_name.as_str(), "StrReplace" | "Delete") {
-                        *category = ToolCategory::FileEdit;
-                    }
-                }
                 (call, None)
             }
             _ => continue,
@@ -207,7 +274,7 @@ mod tests {
     #[test]
     fn discovers_scoped_sessions_and_links_children() -> Result<()> {
         let tmp = tempfile::tempdir()?;
-        let adapter = Cursor(tmp.path().into());
+        let adapter = Cursor::new(tmp.path().into());
         let dir = tmp
             .path()
             .join(format!("projects/a/agent-transcripts/{ROOT}"));
@@ -236,7 +303,7 @@ mod tests {
     #[test]
     fn parses_ordered_blocks_status_and_unterminated_tail() -> Result<()> {
         let tmp = tempfile::tempdir()?;
-        let adapter = Cursor(tmp.path().into());
+        let adapter = Cursor::new(tmp.path().into());
         let path = tmp
             .path()
             .join(format!("projects/p/agent-transcripts/{ROOT}/{ROOT}.jsonl"));
