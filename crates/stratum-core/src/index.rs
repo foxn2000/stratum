@@ -168,6 +168,19 @@ pub(crate) fn write(tx: &Connection, session: &ParsedSession, append: bool) -> R
         .query_row(params![id, serde_json::to_string(&summary)?], |row| {
             row.get(0)
         })?;
+    write_contents(tx, session, &summary, pk, append)
+}
+
+// The legacy importer has already updated exactly one existing owner by pk.
+// Share preview, FTS, payload, analytics and lineage indexing without upserting it.
+pub(super) fn write_contents(
+    tx: &Connection,
+    session: &ParsedSession,
+    summary: &SessionSummary,
+    pk: i64,
+    append: bool,
+) -> Result<()> {
+    let id = &summary.id;
     let mut search = tx.prepare_cached(
         "INSERT OR REPLACE INTO search(rowid,body,session_id,event_index) VALUES (?1,?2,?3,?4)",
     )?;
@@ -215,7 +228,7 @@ pub(crate) fn write(tx: &Connection, session: &ParsedSession, append: bool) -> R
             });
         let (preview, clipped) = prepare(event, &mut payload, &mut body)?;
         reload |= clipped;
-        crate::lineage::record(tx, &summary, event, &payload)?;
+        crate::lineage::record(tx, summary, event, &payload)?;
         let key = insert.insert(params![id, event.index, preview])?;
         if payload.raw.is_some()
             || payload.output.is_some()
@@ -243,7 +256,7 @@ pub(crate) fn write(tx: &Connection, session: &ParsedSession, append: bool) -> R
     } else {
         &session.events
     };
-    profiles::write(tx, pk, &summary, previews)?;
+    profiles::write(tx, pk, summary, previews)?;
     let spawns = session.events.iter().filter_map(|event| match &event.kind {
         EventKind::SubagentSpawn { link } => Some(link),
         _ => None,
