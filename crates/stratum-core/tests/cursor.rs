@@ -263,6 +263,40 @@ fn never_pairs_a_lone_transcript_from_a_different_project() -> Result<()> {
 }
 
 #[test]
+fn finds_the_transcript_of_a_folder_with_runs_of_special_characters() -> Result<()> {
+    for (cwd, project) in [
+        ("/demo/app.v1", "demo-app-v1"),
+        ("/demo/.config", "demo-config"),
+        ("/demo/a - (b)/", "demo-a-b"),
+        ("/demo/日本語", "demo"),
+        ("/demo/日本語/app", "demo-app"),
+        (r"C:\demo\.config", "C-demo-config"),
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let cursor = Cursor::new(root.into());
+        let (path, _db) = database(root, "one", cwd)?;
+        let alone = cursor.parse(&path, 0, &[])?.sessions.remove(0);
+        let log = transcript(root, project)?;
+        assert_eq!(cursor.discover()?, std::slice::from_ref(&log), "{cwd}");
+        assert!(cursor.snapshot_inputs(&log).contains(&path), "{cwd}");
+        let paired = cursor.parse(&log, 0, &[])?.sessions.remove(0);
+        assert_eq!(paired.summary.id, alone.summary.id, "{cwd}");
+    }
+    // No character of these is left in the folder name, which matches no project.
+    for cwd in ["/", "/日本語"] {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let cursor = Cursor::new(root.into());
+        let _db = database(root, "one", cwd)?;
+        let log = transcript(root, "other")?;
+        assert_eq!(cursor.discover()?.len(), 2, "{cwd}");
+        assert!(cursor.snapshot_inputs(&log).is_empty(), "{cwd}");
+    }
+    Ok(())
+}
+
+#[test]
 fn ignores_quoted_prompts_and_keeps_repeated_replies_in_database_order() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();

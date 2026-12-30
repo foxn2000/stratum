@@ -47,15 +47,18 @@ fn sidecar(db: &Path) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
+/// Cursor names a project folder after its path. Each run of other characters
+/// becomes one dash, and none is left at the ends.
 fn project(meta: &Value) -> Option<String> {
     let cwd = meta["cwd"].as_str()?.trim();
     if cwd.is_empty() {
         return None;
     }
-    Some(
-        cwd.trim_matches(['/', '\\'])
-            .replace(|c: char| !c.is_ascii_alphanumeric(), "-"),
-    )
+    let words: Vec<_> = cwd
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    Some(words.join("-"))
 }
 
 pub(super) fn pair(root: &Path, files: &mut Vec<PathBuf>) -> Result<HashMap<PathBuf, PathBuf>> {
@@ -87,7 +90,9 @@ pub(super) fn pair(root: &Path, files: &mut Vec<PathBuf>) -> Result<HashMap<Path
     for (db, key) in databases {
         let id = db.parent().unwrap().file_name().unwrap();
         let candidates = logs.get(id).map(Vec::as_slice).unwrap_or_default();
-        let prefix = key.map(|k| root.join("projects").join(k));
+        // The name can be empty, so include the folder below it. Otherwise it
+        // would match every project.
+        let prefix = key.map(|k| root.join("projects").join(k).join("agent-transcripts"));
         let mut available = candidates.iter().copied().filter(|p| {
             !paired.contains_key(*p)
                 && match &prefix {
