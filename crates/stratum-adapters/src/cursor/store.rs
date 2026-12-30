@@ -6,6 +6,34 @@ use anyhow::{anyhow, bail};
 use rusqlite::{Connection, OpenFlags};
 use std::fmt::Write;
 
+/// Sessions that another editor runs through the Agent Client Protocol.
+const ACP: &str = "acp-sessions";
+
+fn is_store(path: &Path, depth: usize) -> bool {
+    path.components().count() == depth
+        && path.ends_with("store.db")
+        && path
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|v| v.to_str())
+            .is_some_and(valid_uuid)
+}
+
+/// Cursor writes no transcripts for these, so they never take part in pairing.
+pub(super) fn acp(root: &Path) -> Result<Vec<PathBuf>> {
+    discover_logs(&root.join(ACP), |p| is_store(p, 2))
+}
+
+/// The ACP session that started this subagent. Cursor keeps the subagent with the
+/// project's transcripts, in a folder that has no transcript of the parent.
+pub(super) fn acp_parent(root: &Path, child: &Path) -> Option<String> {
+    let dir = child.parent()?.parent()?;
+    let id = dir.file_name()?.to_str()?;
+    let chat = dir.join(id).with_extension("jsonl");
+    let db = root.join(ACP).join(id).join("store.db");
+    (!chat.exists() && db.is_file()).then(|| format!("cursor:{}", scoped_id(ACP, id)))
+}
+
 fn sidecar(db: &Path) -> Option<Value> {
     let path = db.with_file_name("meta.json");
     let meta = path.symlink_metadata().ok()?;
@@ -39,20 +67,13 @@ pub(super) fn pair(root: &Path, files: &mut Vec<PathBuf>) -> Result<HashMap<Path
     }
     let mut paired = HashMap::new();
     let mut standalone = Vec::new();
-    let mut databases = discover_logs(&root.join("chats"), |p| {
-        p.components().count() == 3
-            && p.ends_with("store.db")
-            && p.parent()
-                .and_then(Path::file_name)
-                .and_then(|v| v.to_str())
-                .is_some_and(valid_uuid)
-    })?
-    .into_iter()
-    .map(|db| {
-        let key = sidecar(&db).as_ref().and_then(project);
-        (db, key)
-    })
-    .collect::<Vec<_>>();
+    let mut databases = discover_logs(&root.join("chats"), |p| is_store(p, 3))?
+        .into_iter()
+        .map(|db| {
+            let key = sidecar(&db).as_ref().and_then(project);
+            (db, key)
+        })
+        .collect::<Vec<_>>();
     // Claim exact project matches before considering a missing sidecar.
     databases.sort_by_key(|(_, key)| key.is_none());
     let mut unknown = HashMap::new();
@@ -231,7 +252,10 @@ fn read_inner(path: &Path, fallback: Option<&ParsedSession>) -> Result<ParseBatc
             .and_then(Path::file_name)
             .and_then(|v| v.to_str())
             .unwrap_or_default();
-        scoped_id(&project(&side).unwrap_or_else(|| workspace.into()), uuid)
+        // meta.json can arrive after the database. An ACP session does not need
+        // it for its ID, and stays apart from a chat that it was copied from.
+        let scope = project(&side).filter(|_| workspace != ACP);
+        scoped_id(&scope.unwrap_or_else(|| workspace.into()), uuid)
     };
     let mut session = util::new_session(HarnessKind::Cursor, id, path);
     let s = &mut session.summary;
@@ -244,6 +268,16 @@ fn read_inner(path: &Path, fallback: Option<&ParsedSession>) -> Result<ParseBatc
         s.parent_session_id
             .clone_from(&log.summary.parent_session_id);
         s.status = log.summary.status;
+    }
+    let root = meta["latestRootBlobId"]
+        .as_str()
+        .ok_or_else(|| anyhow!("missing root"))?;
+    // Cursor creates the database before the first message.
+    if root.is_empty() && fallback.is_none() {
+        return Ok(ParseBatch {
+            sessions: Vec::new(),
+            next_offset: 0,
+        });
     }
     let mut query = db.prepare("SELECT data FROM blobs WHERE id=? AND length(data)<=?")?;
     let mut remaining = MAX_DECODED_BYTES;
@@ -259,23 +293,23 @@ fn read_inner(path: &Path, fallback: Option<&ParsedSession>) -> Result<ParseBatc
         remaining -= data.len();
         Ok(data)
     };
-    let root = fetch(
-        meta["latestRootBlobId"]
-            .as_str()
-            .ok_or_else(|| anyhow!("missing root"))?,
-    )?;
+    let root = fetch(root)?;
     let mut events = Vec::new();
+    let mut model = None;
     for segment in references(&root, 13)?.into_iter().map(Some).chain([None]) {
         let bytes = segment.as_deref().map(&mut fetch).transpose()?;
         for id in references(bytes.as_deref().unwrap_or(&root), 1)? {
             let bytes = fetch(&id)?;
             ensure!(fits_json_budget(&bytes), "message too large");
-            message(&serde_json::from_slice(&bytes)?, &mut events)?;
+            let row = serde_json::from_slice(&bytes)?;
+            message(&row, &mut events)?;
+            model = model_name(&row).or(model);
         }
     }
     ensure!(!events.is_empty(), "no messages");
     merge(&mut session, events, fallback)?;
     let summary = &mut session.summary;
+    summary.model = summary.model.take().or(model);
     if let Some(start) = meta["createdAt"]
         .as_i64()
         .filter(|&t| t > 0 && hf_dataset::valid_date(t))
@@ -293,6 +327,15 @@ fn read_inner(path: &Path, fallback: Option<&ParsedSession>) -> Result<ParseBatc
 }
 
 type Entry = (EventKind, Option<i64>);
+
+// ACP sessions lack lastUsedModel. Reasoning blocks still name their model.
+fn model_name(row: &Value) -> Option<String> {
+    let blocks = row["content"].as_array()?;
+    blocks
+        .iter()
+        .rev()
+        .find_map(|b| util::string(b["providerOptions"]["cursor"].get("modelName")))
+}
 
 fn message(row: &Value, events: &mut Vec<Entry>) -> Result<()> {
     let Some(role @ ("user" | "assistant" | "tool")) = row["role"].as_str() else {

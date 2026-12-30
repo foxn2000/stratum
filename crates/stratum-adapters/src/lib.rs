@@ -62,6 +62,7 @@ pub fn watch_roots() -> Vec<(HarnessKind, PathBuf)> {
             (Pi, home.join(".pi/agent/sessions")),
             (Cursor, home.join(".cursor/projects")),
             (Cursor, home.join(".cursor/chats")),
+            (Cursor, home.join(".cursor/acp-sessions")),
             (DeepseekHarness, home.join(".dsh/sessions")),
         ]);
     }

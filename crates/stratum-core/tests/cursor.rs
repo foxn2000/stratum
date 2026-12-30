@@ -36,14 +36,19 @@ fn insert(db: &Connection, id: u8, data: Vec<u8>) -> Result<()> {
 }
 
 fn database(root: &Path, workspace: &str, cwd: &str) -> Result<(PathBuf, Connection)> {
-    let dir = root.join(format!("chats/{workspace}/{ID}"));
-    fs::create_dir_all(&dir)?;
+    let path = root.join(format!("chats/{workspace}/{ID}/store.db"));
+    let db = store_at(&path, cwd)?;
+    Ok((path, db))
+}
+
+fn store_at(path: &Path, cwd: &str) -> Result<Connection> {
+    let dir = path.parent().unwrap();
+    fs::create_dir_all(dir)?;
     fs::write(
         dir.join("meta.json"),
         json!({"cwd":cwd,"title":"From database"}).to_string(),
     )?;
-    let path = dir.join("store.db");
-    let db = Connection::open(&path)?;
+    let db = Connection::open(path)?;
     db.execute_batch(
         "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
         CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT);
@@ -78,7 +83,7 @@ fn database(root: &Path, workspace: &str, cwd: &str) -> Result<(PathBuf, Connect
     ] {
         insert(&db, id, serde_json::to_vec(&row)?)?;
     }
-    Ok((path, db))
+    Ok(db)
 }
 
 fn transcript(root: &Path, project: &str) -> Result<PathBuf> {
@@ -499,4 +504,104 @@ fn watcher_retries_until_a_conflict_clears() -> Result<()> {
         assert!(Instant::now() < deadline, "the watcher gave up");
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+// Another editor runs these through the Agent Client Protocol. Cursor writes no
+// transcript for them, and creates the database before the first message.
+#[test]
+fn indexes_acp_sessions_apart_from_chats() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let path = root.join(format!("acp-sessions/{ID}/store.db"));
+    let db = store_at(&path, "/demo")?;
+    let side = path.with_file_name("meta.json");
+    let described = fs::read(&side)?;
+    let set_root = |blob: &str| {
+        let meta = json!({"agentId":ID,"latestRootBlobId":blob,"name":"From ACP","createdAt":1700000000000i64});
+        db.execute("UPDATE meta SET value=hex(?)", [meta.to_string()])
+    };
+    set_root("")?;
+    fs::remove_file(&side)?;
+    let writer = Mutex::new(Store::open(":memory:")?);
+    let adapters: Vec<Box<dyn HarnessAdapter>> = vec![Box::new(Cursor::new(root.clone()))];
+    let sync = || discover_and_sync(&writer, &adapters, false, |_| {});
+    let list = || {
+        writer
+            .lock()
+            .unwrap()
+            .list_sessions(&SessionFilter::default())
+    };
+
+    let report = sync();
+    assert_eq!(
+        (report.updated, report.errors.len()),
+        (1, 0),
+        "{:?}",
+        report.errors
+    );
+    assert!(list()?.sessions.is_empty());
+    assert_eq!(sync().skipped, 1);
+
+    insert(
+        &db,
+        4,
+        serde_json::to_vec(&json!({"role":"assistant","content":[
+        {"type":"reasoning","text":"Review the files","providerOptions":{"cursor":{"modelName":"model-b"}}},
+        {"type":"text","text":"Done."}]}))?,
+    )?;
+    set_root(&"01".repeat(32))?;
+    assert_eq!(sync().updated, 1);
+    let first = list()?.sessions.remove(0);
+    assert_eq!(
+        (first.title.as_str(), first.cwd.as_deref()),
+        ("From ACP", None)
+    );
+    assert_eq!(first.model.as_deref(), Some("model-b"));
+    fs::write(&side, described)?;
+    assert_eq!(sync().updated, 1);
+    let acp = list()?.sessions.remove(0);
+    assert_eq!((&acp.id, acp.cwd.as_deref()), (&first.id, Some("/demo")));
+
+    // Its subagents are stored with the project's transcripts, below the ACP ID.
+    let child = "00000000-0000-4000-8000-000000000002";
+    let children = root.join(format!("projects/demo/agent-transcripts/{ID}/subagents"));
+    fs::create_dir_all(&children)?;
+    let child = children.join(format!("{child}.jsonl"));
+    fs::write(&child, LOG)?;
+    assert_eq!(sync().updated, 1);
+    let parent = |path: &Path| -> Result<Option<String>> {
+        let sessions = list()?.sessions;
+        let session = sessions
+            .into_iter()
+            .find(|s| Path::new(&s.source_path) == path);
+        Ok(session.unwrap().parent_session_id)
+    };
+    assert_eq!(parent(&child)?.as_ref(), Some(&acp.id));
+
+    // A copied session keeps its ID and folder. It must neither replace the chat
+    // nor take its transcript, and the two must not evict each other in turn.
+    let (_, _chat) = database(&root, "workspace", "/demo")?;
+    let log = transcript(&root, "demo")?;
+    assert_eq!(sync().updated, 1);
+    for _ in 0..2 {
+        assert_eq!(sync().skipped, 3);
+        let mut sources: Vec<_> = list()?
+            .sessions
+            .into_iter()
+            .map(|s| (s.source_path, s.id))
+            .collect();
+        sources.sort();
+        assert_eq!(sources[0], (path.to_string_lossy().into(), acp.id.clone()));
+        assert_eq!(sources[1].0, log.to_string_lossy());
+        assert_eq!(sources.len(), 3);
+    }
+    // With a transcript of its own, the chat is the parent.
+    fs::write(&child, format!("{LOG}\n"))?;
+    assert_eq!(sync().updated, 1);
+    let chat = list()?
+        .sessions
+        .into_iter()
+        .find(|s| Path::new(&s.source_path) == log);
+    assert_eq!(parent(&child)?, chat.map(|s| s.id));
+    Ok(())
 }

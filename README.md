@@ -18,7 +18,7 @@ Stratum automatically discovers and watches local logs from seven coding-agent h
 | **Pi Coding Agent** | `~/.pi/agent/sessions/**/*.jsonl` | Append-only v3 JSONL |
 | **mini-swe-agent** | `<data_dir>/mini-swe-agent/**/*.traj.json`, `~/.mini-swe-agent/**/*.traj.json` | v1 & v2 snapshot JSON |
 | **DeepSeek Harness** | `~/.dsh/sessions/**/session.v3.jsonl.zstd` | Streaming Zstandard v3 JSONL |
-| **Cursor** | `~/.cursor/chats/<workspace>/<id>/store.db`<br>`~/.cursor/projects/<project>/agent-transcripts/<id>/<id>.jsonl`, `.../subagents/<child>.jsonl` | SQLite snapshot with JSONL fallback |
+| **Cursor** | `~/.cursor/chats/<workspace>/<id>/store.db`<br>`~/.cursor/acp-sessions/<id>/store.db`<br>`~/.cursor/projects/<project>/agent-transcripts/<id>/<id>.jsonl`, `.../subagents/<child>.jsonl` | SQLite snapshot with JSONL fallback |
 | **Hugging Face Datasets** | Drag-and-drop or manual import (plus bundled 10-trace SWE sample) | `.jsonl`, `.json`, `.jsonl.gz`, `.json.gz`, `.jsonl.zst`, `.json.zst`, `.parquet` |
 
 `<data_dir>` resolves to `$XDG_DATA_HOME` (when absolute) and `~/.local/share` on macOS and Linux, and adds `%LOCALAPPDATA%` and `%APPDATA%` on Windows. Home directory resolution uses `$HOME` on Unix and `%USERPROFILE%` (or `%HOMEDRIVE%%HOMEPATH%`) on Windows. See [docs/harnesses-and-datasets.md](docs/harnesses-and-datasets.md) for full path rules, supported dataset schemas, and secret redaction details.

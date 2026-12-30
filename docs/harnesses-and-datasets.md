@@ -26,7 +26,7 @@ All adapters resolve user directories through `stratum_types::home_dir()` and `s
 | **Pi Coding Agent** | `pi:` | `~/.pi/agent/sessions/**/*.jsonl` | `%USERPROFILE%\.pi\agent\sessions\**\*.jsonl` | Append-only v3 JSONL |
 | **mini-swe-agent** | `mini_swe_agent:` | `$XDG_DATA_HOME/mini-swe-agent/**/*.traj.json`<br>`~/.local/share/mini-swe-agent/**/*.traj.json`<br>`~/.mini-swe-agent/**/*.traj.json` | `%LOCALAPPDATA%\mini-swe-agent\**\*.traj.json`<br>`%APPDATA%\mini-swe-agent\**\*.traj.json`<br>`%USERPROFILE%\.local\share\mini-swe-agent\**\*.traj.json`<br>`%USERPROFILE%\.mini-swe-agent\**\*.traj.json` | Snapshot JSON |
 | **DeepSeek Harness** | `dsh:` | `~/.dsh/sessions/**/session.v3.jsonl.zstd` | `%USERPROFILE%\.dsh\sessions\**\session.v3.jsonl.zstd` | Snapshot Zstd v3 JSONL |
-| **Cursor** | `cursor:` | `~/.cursor/chats/<workspace>/<id>/store.db`<br>`~/.cursor/projects/<project>/agent-transcripts/<id>/<id>.jsonl`<br>`.../subagents/<child>.jsonl` | `%USERPROFILE%\.cursor\chats\<workspace>\<id>\store.db`<br>`%USERPROFILE%\.cursor\projects\<project>\agent-transcripts\<id>\<id>.jsonl`<br>`...\subagents\<child>.jsonl` | SQLite snapshot with JSONL fallback |
+| **Cursor** | `cursor:` | `~/.cursor/chats/<workspace>/<id>/store.db`<br>`~/.cursor/acp-sessions/<id>/store.db`<br>`~/.cursor/projects/<project>/agent-transcripts/<id>/<id>.jsonl`<br>`.../subagents/<child>.jsonl` | `%USERPROFILE%\.cursor\chats\<workspace>\<id>\store.db`<br>`%USERPROFILE%\.cursor\acp-sessions\<id>\store.db`<br>`%USERPROFILE%\.cursor\projects\<project>\agent-transcripts\<id>\<id>.jsonl`<br>`...\subagents\<child>.jsonl` | SQLite snapshot with JSONL fallback |
 
 Both initial discovery (`discover_and_sync`) and the live watcher (`watch_roots`) monitor the exact same directories.
 
@@ -67,6 +67,7 @@ Both initial discovery (`discover_and_sync`) and the live watcher (`watch_roots`
    - Opens a private copy of `store.db` and its WAL (512 MiB combined limit) read-only. Follows the latest root through earlier segments and current messages in order. Reads available reasoning text, tool calls and results, creation time and last-used model. Uses `meta.json` for the working directory and title when available.
    - Matches transcripts by UUID and project. When the working directory is unknown, pairs only unambiguous matches. If a transcript appears or disappears, the next sync replaces the previous session and its bookmark together.
    - Uses JSONL when the database is missing or malformed. A temporary copy failure leaves the previous snapshot intact for retry. SQLite takes precedence when histories disagree. JSONL fills gaps only when it contains the SQLite prompts, replies and calls in order. Parent links and turn status come from the transcript. Start time falls back from creation time to prompt timestamps and then transcript modification time.
+   - Sessions that another editor runs through the Agent Client Protocol (ACP) are in `acp-sessions` in the same database format, without a transcript. They are always indexed on their own. When the database names no last-used model, the model comes from the latest reasoning block. A session without messages is not listed.
 
 ## Hugging Face Dataset Import and Export
 

@@ -92,6 +92,7 @@ impl HarnessAdapter for Cursor {
         let mut files =
             discover_logs(&self.root.join("projects"), |path| identity(path).is_some())?;
         let stores = store::pair(&self.root, &mut files)?;
+        files.extend(store::acp(&self.root)?);
         *self.stores.write().unwrap() = stores;
         Ok(files)
     }
@@ -142,7 +143,8 @@ impl Cursor {
             "unsafe session file"
         );
         let mut summary = SessionSummary::new(self.harness(), id, path.to_string_lossy());
-        summary.parent_session_id = parent;
+        summary.parent_session_id =
+            parent.map(|chat| store::acp_parent(&self.root, path).unwrap_or(chat));
         let mut session = ParsedSession::new(summary);
         let mut reader = BufReader::new(File::open(path)?);
         let mut line = Vec::new();
