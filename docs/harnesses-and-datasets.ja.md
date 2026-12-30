@@ -2,7 +2,7 @@
 
 [English](harnesses-and-datasets.md) | **日本語**
 
-Stratum は macOS、Windows、Linux 上で 6 種類の AI コーディングエージェントハーネスのローカルログを自動検出し、Hugging Face 互換の軌跡データセットをインポートおよびエクスポートする。すべてのアダプタは検出段階でシンボリックリンクと認証情報ファイルを除外し、SQLite 索引やエクスポートファイルへ書き出す前に機密情報を伏字化する。
+Stratum は macOS、Windows、Linux 上で 7 種類の AI コーディングエージェントハーネスのローカルログを自動検出し、Hugging Face 互換の軌跡データセットをインポートおよびエクスポートする。すべてのアダプタは検出段階でシンボリックリンクと認証情報ファイルを除外し、SQLite 索引やエクスポートファイルへ書き出す前に機密情報を伏字化する。
 
 ## ホームディレクトリとデータディレクトリの解決規則
 
@@ -28,12 +28,13 @@ Stratum は macOS、Windows、Linux 上で 6 種類の AI コーディングエ�
 | **Pi Coding Agent** | `pi:` | `~/.pi/agent/sessions/**/*.jsonl` | `%USERPROFILE%\.pi\agent\sessions\**\*.jsonl` | 追記型 v3 JSONL |
 | **mini-swe-agent** | `mini_swe_agent:` | `$XDG_DATA_HOME/mini-swe-agent/**/*.traj.json`<br>`~/.local/share/mini-swe-agent/**/*.traj.json`<br>`~/.mini-swe-agent/**/*.traj.json` | `%LOCALAPPDATA%\mini-swe-agent\**\*.traj.json`<br>`%APPDATA%\mini-swe-agent\**\*.traj.json`<br>`%USERPROFILE%\.local\share\mini-swe-agent\**\*.traj.json`<br>`%USERPROFILE%\.mini-swe-agent\**\*.traj.json` | スナップショット JSON |
 | **DeepSeek Harness** | `dsh:` | `~/.dsh/sessions/**/session.v3.jsonl.zstd` | `%USERPROFILE%\.dsh\sessions\**\session.v3.jsonl.zstd` | スナップショット Zstd v3 JSONL |
+| **Cursor** | `cursor:` | `~/.cursor/chats/<workspace>/<id>/store.db`<br>`~/.cursor/acp-sessions/<id>/store.db`<br>`~/.cursor/projects/<project>/agent-transcripts/<id>/<id>.jsonl`<br>`.../subagents/<child>.jsonl` | `%USERPROFILE%\.cursor\chats\<workspace>\<id>\store.db`<br>`%USERPROFILE%\.cursor\acp-sessions\<id>\store.db`<br>`%USERPROFILE%\.cursor\projects\<project>\agent-transcripts\<id>\<id>.jsonl`<br>`...\subagents\<child>.jsonl` | SQLite 優先、JSONL で補完 |
 
 初回スキャン（`discover_and_sync`）とライブ監視（`watch_roots`）は同一のディレクトリ集合を対象とする。
 
 ### 各アダプタの解析仕様
 
-6 つのアダプタはそれぞれのログ形式に合わせて以下を解析する。
+7 つのアダプタはそれぞれのログ形式に合わせて以下を解析する。
 
 1. **Codex（`crates/stratum-adapters/src/codex.rs`）**
    - `session_meta`、`turn_context`、`response_item`（`message`、`reasoning`、`function_call`、`custom_tool_call`、各種出力、`compaction`）、`event_msg`、`token_usage_record` を解析する。
@@ -65,6 +66,12 @@ Stratum は macOS、Windows、Linux 上で 6 種類の AI コーディングエ�
    - Zstandard 圧縮された v3 JSONL（`session.v3.jsonl.zstd`）をストリーム復号する。複数行にまたがる JSON オブジェクト、改行を挟まない連結 Zstd フレーム、書き込み途中の不完全な末尾フレームを許容する。
    - `user/message`、`system/message`、`assistant/message`（`reasoning-chunks`、`text-chunks`、`tool-call-chunks`）、`tool/call`、`tool/result`、`session/title`、`model/selection`、`session/end`、`session/error`、承認および再試行の状態イベントを解析する。
    - 委譲ツールまたはその出力に明示的な `childSessionId` がある場合に限り `SubagentSpawn` エッジを生成し、`claude -p` や `codex exec` といった他ハーネスのシェル実行を DSH の子セッションと誤認しない。
+
+7. **Cursor（`crates/stratum-adapters/src/cursor.rs`）**
+   - `store.db` と WAL の一時コピー（合計 512 MiB まで）を読み取り専用で開く。最新のルートから参照される過去の区間と現在のメッセージを順に取り込み、本文がある推論、ツール呼び出しと結果、作成日時、最後に使ったモデルを取得する。`meta.json` に作業ディレクトリとタイトルがあれば利用する。
+   - UUID とプロジェクトで JSONL と照合する。作業ディレクトリが不明なら、候補が一意に決まる場合に限り対応付ける。JSONL が追加・削除された場合、次の同期で会話と同期位置を一緒に更新する。
+   - DB がない場合や解析できない場合は JSONL を使う。一時コピーに失敗した場合は前回の結果を保持し、次の同期で再試行する。履歴が食い違う場合は SQLite を優先し、SQLite の発言とツール呼び出しが JSONL に同じ順序ですべて含まれる場合に限り、欠落部分を補う。JSONL の親子関係と終了状態を保持する。開始時刻は作成日時、プロンプト時刻、ファイル更新時刻の順に採用する。
+   - 他のエディタから Agent Client Protocol（ACP）経由で使ったセッションは、`acp-sessions` に同じ DB 形式で保存され、JSONL はない。常に単独の会話として取り込む。最後に使ったモデルが DB にない場合は、最新の推論に記録されたモデルを使う。発言がないセッションは表示しない。
 
 ## Hugging Face データセットのインポートとエクスポート
 

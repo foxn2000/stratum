@@ -7,6 +7,7 @@ export type HarnessKind =
   | "pi"
   | "mini_swe_agent"
   | "deepseek_harness"
+  | "cursor"
   | "hf_dataset";
 
 export type SourceKind = "local" | "imported";

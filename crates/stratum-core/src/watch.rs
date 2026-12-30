@@ -1,4 +1,4 @@
-use crate::Store;
+use crate::{sync::Stamp, Store};
 use anyhow::Result;
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use std::{
@@ -71,6 +71,18 @@ fn attach_roots(
     attached
 }
 
+// The sources table is keyed by transcript for paired Cursor sessions.
+// Track database stamps separately so a writer keeping its WAL open cannot
+// hide changes behind an unchanged transcript. No database reads on a probe.
+fn cursor_databases(adapter: &dyn HarnessAdapter, files: &[PathBuf]) -> HashMap<PathBuf, Stamp> {
+    files
+        .iter()
+        .flat_map(|file| std::iter::once(file.clone()).chain(adapter.snapshot_inputs(file)))
+        .filter(|file| file.ends_with("store.db"))
+        .filter_map(|path| Some((path.clone(), Stamp::read(&path).ok()?)))
+        .collect()
+}
+
 /// Drop the watcher to disconnect the worker. Only adapter-approved files can
 /// reach the parser, including when a new session appears under a watched root.
 pub fn watch_sessions(
@@ -80,12 +92,31 @@ pub fn watch_sessions(
     mut updated: impl FnMut(String) + Send + 'static,
 ) -> Result<impl Send> {
     let (send, recv) = mpsc::channel();
+    let cursor_roots: Vec<_> = roots
+        .iter()
+        .filter(|(kind, _)| *kind == HarnessKind::Cursor)
+        .map(|(_, root)| root.clone())
+        .collect();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
         if let Ok(event) = event {
-            if !matches!(event.kind, EventKind::Access(_) | EventKind::Remove(_)) {
+            if !matches!(event.kind, EventKind::Access(_)) {
                 for mut path in event.paths {
                     if path.extension().is_some_and(|ext| ext == "db-wal") {
                         path.set_extension("db");
+                    }
+                    if matches!(event.kind, EventKind::Remove(_)) {
+                        // Losing one Cursor input can change the discovered path
+                        // for the surviving half. Reconcile both roots on removal.
+                        if (path.ends_with("store.db")
+                            || path.ends_with("meta.json")
+                            || path.extension().is_some_and(|e| e == "jsonl"))
+                            && cursor_roots.iter().any(|root| path.starts_with(root))
+                        {
+                            for root in &cursor_roots {
+                                let _ = send.send(root.clone());
+                            }
+                        }
+                        continue;
                     }
                     let _ = send.send(path);
                 }
@@ -101,6 +132,15 @@ pub fn watch_sessions(
         .spawn(move || {
             let interval = Duration::from_secs(2);
             let mut probe = Instant::now() + interval;
+            let mut databases = HashMap::new();
+            let mut retry_cursor = false;
+            for adapter in &adapters {
+                if adapter.harness() == HarnessKind::Cursor {
+                    if let Ok(files) = adapter.discover() {
+                        databases = cursor_databases(adapter.as_ref(), &files);
+                    }
+                }
+            }
             loop {
                 let mut paths = HashSet::new();
                 match recv.recv_timeout(probe.saturating_duration_since(Instant::now())) {
@@ -113,7 +153,17 @@ pub fn watch_sessions(
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
+                let mut retrying = false;
                 if Instant::now() >= probe {
+                    if std::mem::take(&mut retry_cursor) {
+                        retrying = true;
+                        paths.extend(
+                            roots
+                                .iter()
+                                .filter(|(kind, _)| *kind == HarnessKind::Cursor)
+                                .map(|(_, root)| root.clone()),
+                        );
+                    }
                     probe = Instant::now() + interval;
                     {
                         let Some(handle) = handle.upgrade() else {
@@ -139,6 +189,11 @@ pub fn watch_sessions(
                             }
                         }
                     }
+                    for (path, stamp) in &databases {
+                        if Stamp::read(path).is_ok_and(|current| current != *stamp) {
+                            paths.insert(path.clone());
+                        }
+                    }
                     let Ok(store) = writer.lock() else { return };
                     if let Ok(recent) = recent_appends(&store) {
                         paths.extend(recent);
@@ -150,21 +205,54 @@ pub fn watch_sessions(
                     }) {
                         continue;
                     }
+                    let Ok(pairs) = crate::sync::cursor_pairs(&writer, adapter.as_ref()) else {
+                        continue;
+                    };
                     let Ok(files) = adapter.discover() else {
                         continue;
                     };
+                    if adapter.harness() == HarnessKind::Cursor {
+                        let current = cursor_databases(adapter.as_ref(), &files);
+                        paths.extend(
+                            current
+                                .iter()
+                                .filter(|(p, s)| databases.get(*p) != Some(*s))
+                                .map(|(p, _)| p.clone()),
+                        );
+                        databases = current;
+                    }
                     let files = files
                         .into_iter()
-                        .filter(|file| file.ancestors().any(|p| paths.contains(p)))
+                        .filter(|file| {
+                            let changed =
+                                |p: &std::path::Path| p.ancestors().any(|a| paths.contains(a));
+                            changed(file)
+                                || adapter.snapshot_inputs(file).iter().any(|p| changed(p))
+                        })
                         .collect();
-                    if let Err(err) = crate::sync::sync_paths(
+                    let mut report = Default::default();
+                    let result = crate::sync::sync_paths(
                         &writer,
                         adapter.as_ref(),
                         files,
+                        &pairs,
                         false,
-                        &mut Default::default(),
+                        &mut report,
                         &mut updated,
-                    ) {
+                    );
+                    // A concurrent scan may have committed another snapshot
+                    // after discovery. Retry even if no file changes again: until
+                    // a conflict clears, but only once for an error that may stay.
+                    if adapter.harness() == HarnessKind::Cursor
+                        && (report
+                            .errors
+                            .iter()
+                            .any(|e| e.ends_with("retry on next sync"))
+                            || !retrying && (result.is_err() || !report.errors.is_empty()))
+                    {
+                        retry_cursor = true;
+                    }
+                    if let Err(err) = result {
                         eprintln!("Live session update failed: {err}");
                     }
                 }

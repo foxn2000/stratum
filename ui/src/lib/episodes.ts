@@ -12,6 +12,7 @@ export type ActionStep = StepBase & {
   type: "action";
   call: EventOf<"tool_call"> | null;
   result: EventOf<"tool_result"> | null;
+  resultUnavailable?: boolean;
   links: LineageEdge[];
 };
 export type TextStep = StepBase & {
@@ -68,7 +69,7 @@ export function buildTrajectory({ summary, events, lineage, insights }: SessionD
         });
         break;
       case "tool_call":
-        lastAction = add({ ...base, type: "action", call: e, result: null, links: [] });
+        lastAction = add({ ...base, type: "action", call: e, result: null, resultUnavailable: summary.harness === "cursor", links: [] });
         byCall.set(e.call_id, lastAction);
         break;
       case "tool_result": {

@@ -8,7 +8,7 @@ Stratum は、AI コーディングエージェントの実行軌跡を推論過
 
 ## 対応ハーネスとデータセット
 
-Stratum は 6 種類のローカルハーネスからセッションログを自動検出し、変更を監視する。ローカルに保存した Hugging Face 互換データセットも取り込める。
+Stratum は 7 種類のローカルハーネスからセッションログを自動検出し、変更を監視する。ローカルに保存した Hugging Face 互換データセットも取り込める。
 
 | 取得元 | 自動検出パス | 形式と取り込み方式 |
 | --- | --- | --- |
@@ -18,6 +18,7 @@ Stratum は 6 種類のローカルハーネスからセッションログを自
 | **Pi Coding Agent** | `~/.pi/agent/sessions/**/*.jsonl` | 追記型 v3 JSONL |
 | **mini-swe-agent** | `<data_dir>/mini-swe-agent/**/*.traj.json`、`~/.mini-swe-agent/**/*.traj.json` | v1 と v2 のスナップショット JSON |
 | **DeepSeek Harness** | `~/.dsh/sessions/**/session.v3.jsonl.zstd` | Zstandard 圧縮 v3 JSONL |
+| **Cursor** | `~/.cursor/chats/<workspace>/<id>/store.db`<br>`~/.cursor/acp-sessions/<id>/store.db`<br>`~/.cursor/projects/<project>/agent-transcripts/<id>/<id>.jsonl`, `.../subagents/<child>.jsonl` | SQLite 優先、JSONL で補完 |
 | **Hugging Face データセット** | ドラッグアンドドロップまたはパス指定（10 件の SWE サンプルを同梱） | `.jsonl`、`.json`、`.jsonl.gz`、`.json.gz`、`.jsonl.zst`、`.json.zst`、`.parquet` |
 
 `<data_dir>` は、macOS と Linux では絶対パスの `$XDG_DATA_HOME` と `~/.local/share` を指す。Windows ではこれらに加えて `%LOCALAPPDATA%` と `%APPDATA%` を参照する。ホームディレクトリは Unix では `$HOME`、Windows では `%USERPROFILE%`（未設定時は `%HOMEDRIVE%%HOMEPATH%`）から解決する。検出規則、対応スキーマ、機密情報の伏字化の詳細は [docs/harnesses-and-datasets.ja.md](docs/harnesses-and-datasets.ja.md) にまとめている。
@@ -191,4 +192,4 @@ Stratum は **GNU Affero General Public License v3.0**（`AGPL-3.0-only`）の�
 
 ## 商標について
 
-Stratum は独立したオープンソースプロジェクトである。Stratum は OpenAI、Anthropic、Anomaly/OpenCode、Earendil Works、Princeton/SWE-agent、DeepSeek、Hugging Face のいずれとも提携しておらず、これらの組織による承認や後援も受けていない。画面上に表示される製品名、ロゴ、ブランドは、それぞれの権利者に帰属する。これらの名称と標章は、対応する軌跡形式およびハーネスを識別する目的でのみ使用している。
+Stratum は独立したオープンソースプロジェクトである。Stratum は OpenAI、Anthropic、Anomaly/OpenCode、Earendil Works、Princeton/SWE-agent、DeepSeek、Anysphere、Hugging Face のいずれとも提携しておらず、これらの組織による承認や後援も受けていない。画面上に表示される製品名、ロゴ、ブランドは、それぞれの権利者に帰属する。これらの名称と標章は、対応する軌跡形式およびハーネスを識別する目的でのみ使用している。

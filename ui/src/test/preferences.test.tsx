@@ -247,6 +247,7 @@ describe("HarnessMark", () => {
     pi: ["M165.29 165.29H517.36V400", "#F09082"],
     mini_swe_agent: ["M894.314 770.292c-1.091", "#000"],
     deepseek_harness: ["M23.748 4.651c-.254", "#4D6BFE"],
+    cursor: ["m512.001 325.499", "#14120b"],
     hf_dataset: ["M94.25 70.08a8.28", "#fff"],
   };
   it.each(Object.entries(OFFICIAL) as [HarnessKind, [string, string]][])("draws the official %s mark", (harness, [path, fill]) => {
@@ -255,6 +256,12 @@ describe("HarnessMark", () => {
     const first = mark.querySelector("path")!;
     expect(first.getAttribute("d")!.startsWith(path)).toBe(true);
     expect(first.getAttribute("fill")).toBe(fill);
-    expect([mark.getAttribute("width"), mark.querySelectorAll("[stroke]").length]).toEqual(["20", 0]);
+    expect(mark.getAttribute("width")).toBe("20");
+    if (harness === "cursor") {
+      expect(mark.querySelector("path:last-child")?.getAttribute("fill")).toBe("#edecec");
+      expect(mark.querySelector("[stroke]")?.getAttribute("stroke")).toBe("#edecec");
+    } else {
+      expect(mark.querySelectorAll("[stroke]")).toHaveLength(0);
+    }
   });
 });

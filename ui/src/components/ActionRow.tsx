@@ -73,7 +73,7 @@ export function ActionRow({ step, selected, expanded, onSelect, onToggle }: Prop
               <span className="removed">−{stat.removed}</span>
             </span>
           )}
-          <span className="time num">{result ? t.duration(step.durationMs) : step.links.length ? "" : <span className="live">{t.status.running}</span>}</span>
+          <span className="time num">{result ? t.duration(step.durationMs) : step.resultUnavailable || step.links.length ? "" : <span className="live">{t.status.running}</span>}</span>
         </button>
       </div>
       {expanded && result ? (

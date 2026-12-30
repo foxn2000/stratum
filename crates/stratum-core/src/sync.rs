@@ -20,14 +20,33 @@ pub(crate) fn database_changed(path: &Path, modified_ns: i64) -> bool {
 }
 
 #[derive(PartialEq)]
-struct Stamp {
+pub(super) struct Stamp {
     modified_ns: i64,
     size: u64,
     file_id: i64,
 }
 
 impl Stamp {
-    fn read(path: &Path) -> Result<Self> {
+    // A multi-file snapshot must be invalidated even when the newest file
+    // hasn't changed (e.g. a transcript catches up with the database).
+    fn snapshot(path: &Path, inputs: &[PathBuf]) -> Result<Self> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut stamp = Self::read(path)?;
+        if !inputs.is_empty() {
+            let mut hash = DefaultHasher::new();
+            path.hash(&mut hash);
+            stamp.file_id.hash(&mut hash);
+            for input in inputs {
+                input.hash(&mut hash);
+                let other = Self::read(input)?;
+                (other.modified_ns, other.size, other.file_id).hash(&mut hash);
+            }
+            stamp.file_id = hash.finish() as i64;
+        }
+        Ok(stamp)
+    }
+
+    pub(super) fn read(path: &Path) -> Result<Self> {
         let name = path
             .file_name()
             .unwrap_or_default()
@@ -125,23 +144,49 @@ fn cursor(db: &Connection, source: &str) -> Result<Option<(Stamp, u64)>> {
         .optional()?)
 }
 
+/// Indexed Cursor pairs, database to transcript. Read them before listing files:
+/// a pair that another scan adds later is newer than the list.
+pub(crate) fn cursor_pairs(
+    writer: &Mutex<impl BorrowMut<Store>>,
+    adapter: &dyn HarnessAdapter,
+) -> Result<HashMap<String, String>> {
+    if adapter.harness() != HarnessKind::Cursor {
+        return Ok(HashMap::new());
+    }
+    let mut guard = lock_writer(writer)?;
+    let db = &(*guard).borrow_mut().db;
+    let mut stmt = db.prepare_cached("SELECT database_path,transcript_path FROM cursor_pairs")?;
+    let pairs = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(pairs.collect::<rusqlite::Result<_>>()?)
+}
+
 // A plan owns the cursor snapshot. No connection or mutex guard crosses into parse.
 struct Plan {
+    harness: HarnessKind,
     source: String,
+    inputs: Vec<PathBuf>,
     stamp: Stamp,
     old: Option<(Stamp, u64)>,
     offset: u64,
     previous: Vec<SessionSummary>,
     database: Option<DatabaseReader>,
+    /// The Cursor pair that contained this file before discovery.
+    pair: Option<(String, String)>,
 }
 
 impl Plan {
+    fn snapshot(adapter: &dyn HarnessAdapter, path: &Path) -> Result<(Stamp, Vec<PathBuf>)> {
+        let inputs = adapter.snapshot_inputs(path);
+        Ok((Stamp::snapshot(path, &inputs)?, inputs))
+    }
+
     fn new(
         db: &Connection,
         path: &Path,
-        stamp: Stamp,
+        (stamp, inputs): (Stamp, Vec<PathBuf>),
         adapter: &dyn HarnessAdapter,
         force: bool,
+        pairs: &HashMap<String, String>,
     ) -> Result<Option<Self>> {
         let source = path
             .to_str()
@@ -170,12 +215,18 @@ impl Plan {
             }
         }
         Ok(Some(Self {
+            harness: adapter.harness(),
             source: source.into(),
+            inputs,
             stamp,
             old,
             offset,
             previous,
             database: adapter.database_reader(path),
+            pair: pairs
+                .iter()
+                .find(|(database, transcript)| *database == source || *transcript == source)
+                .map(|(database, transcript)| (database.clone(), transcript.clone())),
         }))
     }
 
@@ -187,7 +238,7 @@ impl Plan {
             "invalid parser offset"
         );
         ensure!(
-            self.stamp == Stamp::read(path)?,
+            self.stamp == Stamp::snapshot(path, &self.inputs)?,
             "source changed during parse, retry on next sync"
         );
         for session in &mut batch.sessions {
@@ -202,8 +253,30 @@ impl Plan {
 
     fn check_source(&self) -> Result<()> {
         ensure!(
-            Stamp::read(Path::new(&self.source))? == self.stamp,
+            Stamp::snapshot(Path::new(&self.source), &self.inputs)? == self.stamp,
             "source changed before commit, retry on next sync"
+        );
+        Ok(())
+    }
+
+    // Another scan may have found this file's counterpart after we listed ours.
+    // Neither file's stamp shows that, so an older list must not split the pair.
+    fn check_pair(&self, db: &Connection) -> Result<()> {
+        if self.harness != HarnessKind::Cursor
+            || self.inputs.iter().any(|p| p.ends_with("store.db"))
+        {
+            return Ok(());
+        }
+        let pair = db
+            .prepare_cached(
+                "SELECT database_path,transcript_path FROM cursor_pairs
+                 WHERE ?1 IN (database_path,transcript_path)",
+            )?
+            .query_row([&self.source], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()?;
+        ensure!(
+            pair.is_none() || pair == self.pair,
+            "Cursor files were paired during discovery, retry on next sync"
         );
         Ok(())
     }
@@ -221,9 +294,17 @@ impl Plan {
             }
             anyhow::bail!("cursor changed during parse, retry on next sync");
         }
+        self.check_pair(db)?;
         if self.offset == 0 {
             db.prepare_cached("DELETE FROM sessions WHERE source_path=?")?
                 .execute([&self.source])?;
+        }
+        if let Some(session) = batch
+            .sessions
+            .first()
+            .filter(|s| s.summary.harness == HarnessKind::Cursor)
+        {
+            self.retire_cursor_sources(db, &session.summary)?;
         }
         let mut ids = Vec::new();
         for mut session in batch.sessions {
@@ -239,7 +320,65 @@ impl Plan {
             ids.push(session.summary.id);
         }
         self.save_stamp(db, batch.next_offset)?;
+        if let Some(database) = self.inputs.iter().find(|p| p.ends_with("store.db")) {
+            db.prepare_cached("INSERT OR REPLACE INTO cursor_pairs VALUES(?,?)")?
+                .execute(params![database.to_str(), self.source])?;
+        }
         Ok(Some(ids))
+    }
+
+    // The session ID may change when we learn the project or parent. Retire
+    // the previous owner and its bookmark in the same transaction as the swap.
+    fn retire_cursor_sources(&self, db: &Connection, summary: &SessionSummary) -> Result<()> {
+        let standalone = Path::new(&self.source).ends_with("store.db");
+        let mut retired = Vec::new();
+        if let Some(database) = self.inputs.iter().find(|p| p.ends_with("store.db")) {
+            retired.push(database.to_string_lossy().into_owned());
+        } else if standalone {
+            if let Some(path) = db
+                .prepare_cached("SELECT transcript_path FROM cursor_pairs WHERE database_path=?")?
+                .query_row([&self.source], |row| row.get::<_, String>(0))
+                .optional()?
+            {
+                retired.push(path);
+            }
+        }
+        // Both changes can happen between scans, without an observed pair.
+        // Only consider a missing counterpart, never another live workspace.
+        let uuid = summary.native_id.rsplit(':').next().unwrap();
+        let mut stmt = db.prepare_cached(
+            "SELECT source_path, id, summary ->> 'cwd' FROM sessions
+            WHERE harness='cursor' AND substr(id,-36)=?",
+        )?;
+        let mut rows = stmt.query([uuid])?;
+        let mut missing = None;
+        let mut candidates = 0;
+        while let Some(row) = rows.next()? {
+            candidates += 1;
+            let path: String = row.get(0)?;
+            let id: String = row.get(1)?;
+            let old = Path::new(&path);
+            let unknown = if standalone {
+                summary.cwd.is_none()
+            } else {
+                row.get::<_, Option<String>>(2)?.is_none()
+            };
+            if id == summary.id {
+                retired.push(path);
+            } else if standalone != old.ends_with("store.db") && unknown && !old.try_exists()? {
+                missing = Some(path);
+            }
+        }
+        if candidates == 1 && retired.is_empty() {
+            retired.extend(missing);
+        }
+        for path in retired {
+            db.prepare_cached("DELETE FROM sessions WHERE source_path=?")?
+                .execute([&path])?;
+            db.prepare_cached("DELETE FROM sources WHERE path=?")?
+                .execute([&path])?;
+        }
+        Ok(())
     }
 
     fn save_stamp(&self, db: &Connection, next_offset: u64) -> Result<()> {
@@ -353,7 +492,16 @@ impl Store {
         path: &Path,
         force: bool,
     ) -> Result<Option<Vec<String>>> {
-        let Some(plan) = Plan::new(&self.db, path, Stamp::read(path)?, adapter, force)? else {
+        let pairs = cursor_pairs(&Mutex::new(&mut *self), adapter)?;
+        let Some(plan) = Plan::new(
+            &self.db,
+            path,
+            Plan::snapshot(adapter, path)?,
+            adapter,
+            force,
+            &pairs,
+        )?
+        else {
             return Ok(None);
         };
         if let Some(read) = plan.database {
@@ -403,11 +551,12 @@ fn scan(
 ) -> SyncReport {
     let mut report = SyncReport::default();
     for adapter in adapters {
-        let result = adapter.discover().and_then(|paths| {
+        let result = cursor_pairs(writer, adapter.as_ref()).and_then(|pairs| {
             sync_paths(
                 writer,
                 adapter.as_ref(),
-                paths,
+                adapter.discover()?,
+                &pairs,
                 force,
                 &mut report,
                 &mut updated,
@@ -475,6 +624,7 @@ pub(crate) fn sync_paths(
     writer: &Mutex<impl BorrowMut<Store>>,
     adapter: &dyn HarnessAdapter,
     paths: Vec<PathBuf>,
+    pairs: &HashMap<String, String>,
     force: bool,
     report: &mut SyncReport,
     updated: &mut impl FnMut(String),
@@ -486,11 +636,11 @@ pub(crate) fn sync_paths(
     // Bound the previous summaries retained for append scans as well as parsed files.
     for paths in paths.chunks(MAX_FILES) {
         let mut plans = Vec::with_capacity(paths.len());
-        let stamps: Vec<_> = paths.iter().map(|p| Stamp::read(p)).collect();
+        let stamps: Vec<_> = paths.iter().map(|p| Plan::snapshot(adapter, p)).collect();
         let mut guard = lock_writer(writer)?;
         let db = &(*guard).borrow_mut().db;
         for (path, stamp) in paths.iter().zip(stamps) {
-            match stamp.and_then(|stamp| Plan::new(db, path, stamp, adapter, force)) {
+            match stamp.and_then(|stamp| Plan::new(db, path, stamp, adapter, force, pairs)) {
                 Ok(Some(plan)) => plans.push(plan),
                 Ok(None) => report.skipped += 1,
                 Err(err) => report.errors.push(format!("{}: {err}", path.display())),
@@ -528,7 +678,10 @@ fn wave_len(plans: &[Plan]) -> usize {
         }
         let ext = Path::new(&plan.source).extension().and_then(|s| s.to_str());
         bytes = bytes.saturating_add(plan.stamp.size.saturating_sub(plan.offset));
-        if matches!(ext, Some("zstd" | "zst" | "gz")) || bytes > MAX_INPUT_BYTES {
+        if !plan.inputs.is_empty()
+            || matches!(ext, Some("zstd" | "zst" | "gz" | "db"))
+            || bytes > MAX_INPUT_BYTES
+        {
             return i.max(1);
         }
     }
@@ -658,6 +811,7 @@ mod tests {
             &writer,
             &probe,
             paths.to_vec(),
+            &HashMap::new(),
             false,
             &mut report,
             &mut |_| {
@@ -718,6 +872,7 @@ mod tests {
             &writer,
             &Codex(root.into()),
             paths.to_vec(),
+            &HashMap::new(),
             false,
             &mut report,
             &mut |_| panic!("stale update"),

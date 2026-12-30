@@ -1,6 +1,7 @@
 //! Local agent logs and Hugging Face-compatible datasets.
 pub mod claude_code;
 pub mod codex;
+pub mod cursor;
 pub mod dsh;
 mod hf_dataset;
 pub mod mini_swe;
@@ -59,6 +60,9 @@ pub fn watch_roots() -> Vec<(HarnessKind, PathBuf)> {
             (Codex, home.join(".codex/archived_sessions")),
             (ClaudeCode, home.join(".claude/projects")),
             (Pi, home.join(".pi/agent/sessions")),
+            (Cursor, home.join(".cursor/projects")),
+            (Cursor, home.join(".cursor/chats")),
+            (Cursor, home.join(".cursor/acp-sessions")),
             (DeepseekHarness, home.join(".dsh/sessions")),
         ]);
     }
@@ -77,6 +81,9 @@ pub fn registry() -> Vec<Box<dyn HarnessAdapter>> {
     adapters.push(Box::new(pi::PiAdapter));
     adapters.push(Box::new(mini_swe::MiniSweAgentAdapter));
     adapters.push(Box::new(dsh::DeepSeekHarnessAdapter));
+    if let Some(home) = home_dir() {
+        adapters.push(Box::new(cursor::Cursor::new(home.join(".cursor"))));
+    }
     adapters
 }
 
@@ -212,6 +219,7 @@ mod tests {
                 stratum_types::HarnessKind::Pi,
                 stratum_types::HarnessKind::MiniSweAgent,
                 stratum_types::HarnessKind::DeepseekHarness,
+                HarnessKind::Cursor,
             ]
         );
         for command in [

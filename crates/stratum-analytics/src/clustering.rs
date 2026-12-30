@@ -1151,6 +1151,7 @@ fn harness_display(harness: HarnessKind) -> &'static str {
         HarnessKind::OpenCode => "OpenCode",
         HarnessKind::Pi => "Pi",
         HarnessKind::MiniSweAgent => "mini-swe-agent",
+        HarnessKind::Cursor => "Cursor",
         HarnessKind::DeepseekHarness => "DeepSeek Harness",
         HarnessKind::HfDataset => "Dataset",
     }

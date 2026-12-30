@@ -70,7 +70,7 @@ export function generatedSessions(now: number): MockSession[] {
 
   for (let i = 0; i < 70; i++) {
     const [harness, model, title, project] = LOCAL[i % LOCAL.length]!;
-    const prefix = { codex: "codex", claude_code: "claude", opencode: "opencode", pi: "pi", mini_swe_agent: "mini_swe_agent", deepseek_harness: "dsh", hf_dataset: "hf" }[harness];
+    const prefix = { codex: "codex", claude_code: "claude", opencode: "opencode", pi: "pi", mini_swe_agent: "mini_swe_agent", deepseek_harness: "dsh", cursor: "cursor", hf_dataset: "hf" }[harness];
     const id = Math.floor(random() * 0xffffffff).toString(16).padStart(8, "0");
     out.push(
       fill(
