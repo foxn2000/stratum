@@ -4,10 +4,15 @@ use serde_json::json;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
 };
 use stratum_adapters::cursor::Cursor;
-use stratum_core::{discover_and_sync, Store};
+use stratum_core::{discover_and_sync, watch_sessions, Store};
 use stratum_types::{
     EventKind, HarnessAdapter, HarnessKind, ParseBatch, SessionFilter, SessionStatus,
     SessionSummary, ToolCategory,
@@ -421,4 +426,77 @@ fn an_older_file_list_never_undoes_a_newer_pair() -> Result<()> {
         assert_eq!(sessions(&store)?, expected);
     }
     Ok(())
+}
+
+// Calls back after each parse, before its result can be committed.
+struct AfterParse<F> {
+    inner: Cursor,
+    count: AtomicUsize,
+    then: F,
+}
+
+impl<F: Fn(usize) + Send + Sync> HarnessAdapter for AfterParse<F> {
+    fn harness(&self) -> HarnessKind {
+        self.inner.harness()
+    }
+    fn discover(&self) -> Result<Vec<PathBuf>> {
+        self.inner.discover()
+    }
+    fn snapshot_inputs(&self, path: &Path) -> Vec<PathBuf> {
+        self.inner.snapshot_inputs(path)
+    }
+    fn parse(&self, path: &Path, offset: u64, previous: &[SessionSummary]) -> Result<ParseBatch> {
+        let batch = self.inner.parse(path, offset, previous);
+        (self.then)(self.count.fetch_add(1, Ordering::SeqCst));
+        batch
+    }
+}
+
+#[test]
+fn watcher_retries_until_a_conflict_clears() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    fs::create_dir(root.join("chats"))?;
+    let log = transcript(&root, "demo")?;
+    let store = Arc::new(Mutex::new(Store::open(":memory:")?));
+    // This scan lists its files before the database exists.
+    let older = Cursor::new(root.clone());
+    older.discover()?;
+    let then = {
+        let (store, log) = (store.clone(), log.clone());
+        move |parses| match parses {
+            0 => fs::write(&log, format!("{LOG}\n")).unwrap(),
+            1 => {
+                let ids = store.lock().unwrap().sync_file(&older, &log, false);
+                assert!(ids.unwrap().is_some());
+            }
+            _ => {}
+        }
+    };
+    let adapter = AfterParse {
+        inner: Cursor::new(root.clone()),
+        count: AtomicUsize::new(0),
+        then,
+    };
+    // Without the transcripts' root, only a retry can follow the first conflict.
+    let roots = vec![(HarnessKind::Cursor, root.join("chats"))];
+    let _watcher = watch_sessions(store.clone(), vec![Box::new(adapter)], roots, |_| {})?;
+    let built = root.join("built");
+    drop(database(&built, "workspace", "/demo")?);
+    fs::rename(built.join("chats/workspace"), root.join("chats/workspace"))?;
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let sessions = store
+            .lock()
+            .unwrap()
+            .list_sessions(&SessionFilter::default())?
+            .sessions;
+        // Only the database knows the folder.
+        if sessions.len() == 1 && sessions[0].cwd.as_deref() == Some("/demo") {
+            return Ok(());
+        }
+        assert!(Instant::now() < deadline, "the watcher gave up");
+        thread::sleep(Duration::from_millis(50));
+    }
 }

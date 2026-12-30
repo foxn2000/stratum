@@ -241,10 +241,14 @@ pub fn watch_sessions(
                         &mut updated,
                     );
                     // A concurrent scan may have committed another snapshot
-                    // after discovery. Retry once even if no file changes again.
+                    // after discovery. Retry even if no file changes again: until
+                    // a conflict clears, but only once for an error that may stay.
                     if adapter.harness() == HarnessKind::Cursor
-                        && !retrying
-                        && (result.is_err() || !report.errors.is_empty())
+                        && (report
+                            .errors
+                            .iter()
+                            .any(|e| e.ends_with("retry on next sync"))
+                            || !retrying && (result.is_err() || !report.errors.is_empty()))
                     {
                         retry_cursor = true;
                     }
