@@ -119,9 +119,10 @@ impl HarnessAdapter for Cursor {
         let db = self.stores.read().unwrap().get(path).cloned();
         let log = self.transcript(path);
         if let Some(db) = db {
-            if let Ok(batch) = store::read(&db, log.as_ref().ok().and_then(|b| b.sessions.first()))
-            {
-                return Ok(batch);
+            match store::read(&db, log.as_ref().ok().and_then(|b| b.sessions.first())) {
+                Ok(batch) => return Ok(batch),
+                Err(err) if err.is::<std::io::Error>() => return Err(err),
+                Err(_) => {}
             }
         }
         log
@@ -187,17 +188,24 @@ impl Cursor {
     }
 }
 
-fn prompt(text: &str) -> (&str, Option<i64>) {
+fn prompt(mut text: &str) -> Option<(&str, Option<i64>)> {
+    // A reminder can quote an earlier user_query. Only unwrap the outer prompt.
+    while let Some(body) = text.trim_start().strip_prefix("<system_reminder>") {
+        text = body.split_once("</system_reminder>")?.1.trim_start();
+        if text.is_empty() {
+            return None;
+        }
+    }
     static FORMAT: LazyLock<Vec<format_description::BorrowedFormatItem<'static>>> = LazyLock::new(
         || {
             format_description::parse_borrowed::<2>("[month repr:short] [day padding:none], [year], [hour repr:12 padding:none]:[minute] [period] (UTC[offset_hour sign:mandatory padding:none])").unwrap()
         },
     );
     let Some((context, body)) = text.split_once("<user_query>") else {
-        return (text, None);
+        return Some((text, None));
     };
     let Some(query) = body.trim_end().strip_suffix("</user_query>") else {
-        return (text, None);
+        return Some((text, None));
     };
     let timestamp = context
         .split_once("<timestamp>")
@@ -205,7 +213,7 @@ fn prompt(text: &str) -> (&str, Option<i64>) {
         .and_then(|(value, _)| value.split_once(", "))
         .and_then(|(_, date)| OffsetDateTime::parse(date, &*FORMAT).ok())
         .map(|date| date.unix_timestamp() * 1000);
-    (query.trim(), timestamp)
+    Some((query.trim(), timestamp))
 }
 
 fn ingest(session: &mut ParsedSession, row: &Value) -> Result<()> {
@@ -227,7 +235,9 @@ fn ingest(session: &mut ParsedSession, row: &Value) -> Result<()> {
                 let Some(text) = block["text"].as_str() else {
                     continue;
                 };
-                let (content, ts) = prompt(text);
+                let Some((content, ts)) = prompt(text) else {
+                    continue;
+                };
                 (
                     EventKind::UserPrompt {
                         content: content.into(),

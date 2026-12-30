@@ -133,6 +133,7 @@ pub fn watch_sessions(
             let interval = Duration::from_secs(2);
             let mut probe = Instant::now() + interval;
             let mut databases = HashMap::new();
+            let mut retry_cursor = false;
             for adapter in &adapters {
                 if adapter.harness() == HarnessKind::Cursor {
                     if let Ok(files) = adapter.discover() {
@@ -152,7 +153,17 @@ pub fn watch_sessions(
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
+                let mut retrying = false;
                 if Instant::now() >= probe {
+                    if std::mem::take(&mut retry_cursor) {
+                        retrying = true;
+                        paths.extend(
+                            roots
+                                .iter()
+                                .filter(|(kind, _)| *kind == HarnessKind::Cursor)
+                                .map(|(_, root)| root.clone()),
+                        );
+                    }
                     probe = Instant::now() + interval;
                     {
                         let Some(handle) = handle.upgrade() else {
@@ -216,14 +227,24 @@ pub fn watch_sessions(
                                 || adapter.snapshot_inputs(file).iter().any(|p| changed(p))
                         })
                         .collect();
-                    if let Err(err) = crate::sync::sync_paths(
+                    let mut report = Default::default();
+                    let result = crate::sync::sync_paths(
                         &writer,
                         adapter.as_ref(),
                         files,
                         false,
-                        &mut Default::default(),
+                        &mut report,
                         &mut updated,
-                    ) {
+                    );
+                    // A concurrent scan may have committed another snapshot
+                    // after discovery. Retry once even if no file changes again.
+                    if adapter.harness() == HarnessKind::Cursor
+                        && !retrying
+                        && (result.is_err() || !report.errors.is_empty())
+                    {
+                        retry_cursor = true;
+                    }
+                    if let Err(err) = result {
                         eprintln!("Live session update failed: {err}");
                     }
                 }

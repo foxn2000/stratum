@@ -11,6 +11,13 @@ CREATE TABLE IF NOT EXISTS sources (
 );
 
 CREATE INDEX IF NOT EXISTS by_modified ON sources(modified_ns DESC);
+-- A Cursor transcript can take over a database-only session and vice versa.
+-- Replacing the transcript bookmark also drops its previous pairing.
+CREATE TABLE IF NOT EXISTS cursor_pairs (
+    database_path TEXT PRIMARY KEY,
+    transcript_path TEXT UNIQUE NOT NULL REFERENCES sources(path) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
     pk INTEGER PRIMARY KEY,
     id TEXT UNIQUE NOT NULL,
@@ -25,6 +32,7 @@ CREATE INDEX IF NOT EXISTS by_time ON sessions(started_at_ms DESC, id);
 CREATE INDEX IF NOT EXISTS by_native_id ON sessions(summary ->> 'native_id');
 CREATE INDEX IF NOT EXISTS by_source ON sessions(source_path);
 CREATE INDEX IF NOT EXISTS by_harness ON sessions(harness, started_at_ms DESC);
+CREATE INDEX IF NOT EXISTS by_cursor_uuid ON sessions(substr(id,-36)) WHERE harness='cursor';
 CREATE INDEX IF NOT EXISTS by_status ON sessions(status, started_at_ms DESC);
 CREATE INDEX IF NOT EXISTS by_parent ON sessions(parent_id);
 

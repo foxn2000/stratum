@@ -195,3 +195,135 @@ fn watches_wal_updates_while_writer_stays_open() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn replaces_a_standalone_database_when_a_child_transcript_arrives_and_leaves() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let (path, _db) = database(root, "workspace", "/demo")?;
+    fs::remove_file(path.with_file_name("meta.json"))?;
+    let cursor = Cursor::new(root.into());
+    let mut store = Store::open(root.join("index.sqlite"))?;
+    let parent = "00000000-0000-4000-8000-000000000002";
+    let dir = root.join(format!(
+        "projects/demo/agent-transcripts/{parent}/subagents"
+    ));
+    fs::create_dir_all(&dir)?;
+    let log = dir.join(format!("{ID}.jsonl"));
+    for paired in [false, true, false, true] {
+        let source = if paired {
+            fs::write(&log, LOG)?;
+            &log
+        } else {
+            if log.exists() {
+                fs::remove_file(&log)?;
+            }
+            &path
+        };
+        assert_eq!(cursor.discover()?, std::slice::from_ref(source));
+        let id = store.sync_file(&cursor, source, false)?.unwrap().remove(0);
+        assert_eq!(store.list_sessions(&SessionFilter::default())?.total, 1);
+        let session = store.session_for_export(&id)?;
+        assert_eq!(session.summary.parent_session_id.is_some(), paired);
+        assert_eq!(session.events.len(), if paired { 5 } else { 4 });
+        assert!(store.sync_file(&cursor, source, false)?.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn never_pairs_a_lone_transcript_from_a_different_project() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let (path, _db) = database(root, "one", "/one")?;
+    let log = transcript(root, "two")?;
+    let cursor = Cursor::new(root.into());
+    assert_eq!(cursor.discover()?.len(), 2);
+    assert!(cursor.snapshot_inputs(&log).is_empty());
+    let (other, _other_db) = database(root, "two", "/two")?;
+    let files = cursor.discover()?;
+    assert_eq!(files.len(), 2);
+    assert!(files.contains(&path));
+    assert!(cursor.snapshot_inputs(&log).contains(&other));
+    Ok(())
+}
+
+#[test]
+fn ignores_quoted_prompts_and_keeps_repeated_replies_in_database_order() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let (_, db) = database(root, "one", "/demo")?;
+    let log = transcript(root, "demo")?;
+    let cursor = Cursor::new(root.into());
+    cursor.discover()?;
+    let reminder = "<system_reminder>old <user_query>quoted</user_query></system_reminder>";
+    let rows = [
+        ("user", "<user_query>first</user_query>"),
+        ("assistant", "Done."),
+        ("user", "<user_query>next</user_query>"),
+        ("assistant", "Done."),
+    ];
+    let mut refs = Vec::new();
+    for (i, (role, text)) in rows.iter().enumerate() {
+        let mut content = vec![];
+        if i == 0 {
+            content.push(json!({"type":"text","text":reminder}));
+        }
+        content.push(json!({"type":"text","text":text}));
+        let id = i as u8 + 10;
+        refs.extend(reference(1, id));
+        insert(
+            &db,
+            id,
+            serde_json::to_vec(&json!({"role":role,"content":content}))?,
+        )?;
+    }
+    insert(&db, 1, refs)?;
+    for alternate in [None, Some("Done. (note)")] {
+        let mut lines = String::new();
+        for (i, (role, text)) in rows.iter().enumerate() {
+            let text = if i == 1 {
+                let Some(t) = alternate else { continue };
+                t
+            } else {
+                *text
+            };
+            lines.push_str(
+                &json!({"role":role,"message":{"content":[{"type":"text","text":text}]}})
+                    .to_string(),
+            );
+            lines.push('\n');
+        }
+        fs::write(&log, lines)?;
+        let session = cursor.parse(&log, 0, &[])?.sessions.remove(0);
+        let texts: Vec<_> = session
+            .events
+            .iter()
+            .map(|e| match &e.kind {
+                EventKind::UserPrompt { content } | EventKind::AssistantOutput { content } => {
+                    content.as_str()
+                }
+                _ => panic!("unexpected event"),
+            })
+            .collect();
+        assert_eq!(texts, ["first", "Done.", "next", "Done."]);
+    }
+    Ok(())
+}
+
+#[test]
+fn does_not_downgrade_a_snapshot_on_a_copy_error() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let (path, db) = database(root, "one", "/demo")?;
+    drop(db);
+    let log = transcript(root, "demo")?;
+    let cursor = Cursor::new(root.into());
+    cursor.discover()?;
+    let hidden = path.with_extension("hidden");
+    fs::rename(&path, &hidden)?;
+    assert!(cursor.parse(&log, 0, &[]).is_err());
+    fs::rename(hidden, path)?;
+    assert_eq!(cursor.parse(&log, 0, &[])?.sessions[0].events.len(), 5);
+    Ok(())
+}

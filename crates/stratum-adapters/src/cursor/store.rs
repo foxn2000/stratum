@@ -20,7 +20,10 @@ fn sidecar(db: &Path) -> Option<Value> {
 }
 
 fn project(meta: &Value) -> Option<String> {
-    let cwd = meta["cwd"].as_str()?;
+    let cwd = meta["cwd"].as_str()?.trim();
+    if cwd.is_empty() {
+        return None;
+    }
     Some(
         cwd.trim_matches(['/', '\\'])
             .replace(|c: char| !c.is_ascii_alphanumeric(), "-"),
@@ -36,26 +39,44 @@ pub(super) fn pair(root: &Path, files: &mut Vec<PathBuf>) -> Result<HashMap<Path
     }
     let mut paired = HashMap::new();
     let mut standalone = Vec::new();
-    for db in discover_logs(&root.join("chats"), |p| {
+    let mut databases = discover_logs(&root.join("chats"), |p| {
         p.components().count() == 3
             && p.ends_with("store.db")
             && p.parent()
                 .and_then(Path::file_name)
                 .and_then(|v| v.to_str())
                 .is_some_and(valid_uuid)
-    })? {
+    })?
+    .into_iter()
+    .map(|db| {
+        let key = sidecar(&db).as_ref().and_then(project);
+        (db, key)
+    })
+    .collect::<Vec<_>>();
+    // Claim exact project matches before considering a missing sidecar.
+    databases.sort_by_key(|(_, key)| key.is_none());
+    let mut unknown = HashMap::new();
+    for (db, key) in &databases {
+        if key.is_none() {
+            *unknown
+                .entry(db.parent().unwrap().file_name().unwrap().to_owned())
+                .or_insert(0) += 1;
+        }
+    }
+    for (db, key) in databases {
         let id = db.parent().unwrap().file_name().unwrap();
         let candidates = logs.get(id).map(Vec::as_slice).unwrap_or_default();
-        let selected = match candidates {
-            [only] => Some(*only),
-            _ => sidecar(&db).as_ref().and_then(project).and_then(|key| {
-                let prefix = root.join("projects").join(key);
-                candidates.iter().copied().find(|p| p.starts_with(&prefix))
-            }),
-        };
-        if let Some(path) = selected {
-            paired.entry(path.clone()).or_insert(db);
-        } else if candidates.is_empty() {
+        let prefix = key.map(|k| root.join("projects").join(k));
+        let mut available = candidates.iter().copied().filter(|p| {
+            !paired.contains_key(*p)
+                && match &prefix {
+                    Some(dir) => p.starts_with(dir),
+                    None => unknown.get(id) == Some(&1),
+                }
+        });
+        if let (Some(path), None) = (available.next(), available.next()) {
+            paired.insert(path.clone(), db);
+        } else {
             standalone.push(db);
         }
     }
@@ -132,7 +153,23 @@ fn metadata(db: &Connection) -> Result<Value> {
 }
 
 pub(super) fn read(path: &Path, fallback: Option<&ParsedSession>) -> Result<ParseBatch> {
-    read_inner(path, fallback).map_err(|_| anyhow!("Cursor database snapshot unavailable"))
+    read_inner(path, fallback).map_err(|err| {
+        // Keep filesystem details private, but do not cache a transient failure
+        // as a successful transcript-only snapshot.
+        if let Some(io) = err.downcast_ref::<std::io::Error>() {
+            return std::io::Error::from(io.kind()).into();
+        }
+        if let Some(sql) = err.downcast_ref::<rusqlite::Error>() {
+            use rusqlite::ErrorCode::*;
+            if matches!(
+                sql.sqlite_error_code(),
+                Some(DatabaseBusy | DatabaseLocked | SystemIoFailure | CannotOpen | DiskFull)
+            ) {
+                return std::io::Error::other("Cursor snapshot temporarily unavailable").into();
+            }
+        }
+        anyhow!("Cursor database snapshot unavailable")
+    })
 }
 
 fn read_inner(path: &Path, fallback: Option<&ParsedSession>) -> Result<ParseBatch> {
@@ -162,7 +199,9 @@ fn read_inner(path: &Path, fallback: Option<&ParsedSession>) -> Result<ParseBatc
         );
         let mut reader = File::open(input)?.take(budget + 1);
         let size = std::io::copy(&mut reader, &mut File::create(copy.with_extension(ext))?)?;
-        ensure!(size == meta.len(), "SQLite snapshot changed");
+        if size != meta.len() {
+            return Err(std::io::Error::other("SQLite snapshot changed").into());
+        }
         budget -= size;
     }
     let db = Connection::open_with_flags(
@@ -293,7 +332,9 @@ fn message(row: &Value, events: &mut Vec<Entry>) -> Result<()> {
                 {
                     continue;
                 }
-                let (query, ts) = prompt(text);
+                let Some((query, ts)) = prompt(text) else {
+                    continue;
+                };
                 time = ts;
                 EventKind::UserPrompt {
                     content: redact::text(query),
@@ -335,78 +376,74 @@ fn message(row: &Value, events: &mut Vec<Entry>) -> Result<()> {
     Ok(())
 }
 
-// Only bridge gaps between matching records. On a fork or rewrite we keep the
-// active SQLite branch instead of appending a second version of the conversation.
+fn same_message(a: &EventKind, b: &EventKind) -> bool {
+    match (a, b) {
+        (EventKind::UserPrompt { content: x }, EventKind::UserPrompt { content: y })
+        | (EventKind::AssistantOutput { content: x }, EventKind::AssistantOutput { content: y }) => {
+            x.trim() == y.trim()
+        }
+        (
+            EventKind::ToolCall {
+                tool_name: x,
+                arguments_preview: a,
+                ..
+            },
+            EventKind::ToolCall {
+                tool_name: y,
+                arguments_preview: b,
+                ..
+            },
+        ) => x == y && a == b,
+        _ => false,
+    }
+}
+
+// Fill gaps only if the transcript contains the entire visible SQLite sequence
+// in order. A repeated reply is not enough to rejoin a forked conversation.
 fn merge(
     session: &mut ParsedSession,
     entries: Vec<Entry>,
     log: Option<&ParsedSession>,
 ) -> Result<()> {
     let mut rest = log.map_or(&[][..], |l| l.events.as_slice());
-    let mut aligned = false;
-    let mut first = true;
-    let mut add = |kind, time| -> Result<()> {
-        ensure!(session.events.len() < MAX_EVENTS, "too many events");
-        push(session, time, kind);
-        Ok(())
-    };
-    for (kind, time) in entries {
-        if !matches!(
+    let visible = |kind: &EventKind| {
+        !matches!(
             kind,
             EventKind::ToolResult { .. } | EventKind::Reasoning { .. }
-        ) {
-            // Limit work per event even for unrelated or adversarial histories.
-            const LOOKAHEAD: usize = 16;
-            let next = rest
-                .iter()
-                .take(LOOKAHEAD)
-                .position(|e| match (&kind, &e.kind) {
-                    (
-                        EventKind::UserPrompt { content: a },
-                        EventKind::UserPrompt { content: b },
-                    )
-                    | (
-                        EventKind::AssistantOutput { content: a },
-                        EventKind::AssistantOutput { content: b },
-                    ) => a.trim() == b.trim(),
-                    (
-                        EventKind::ToolCall {
-                            tool_name: a,
-                            arguments_preview: x,
-                            ..
-                        },
-                        EventKind::ToolCall {
-                            tool_name: b,
-                            arguments_preview: y,
-                            ..
-                        },
-                    ) => a == b && x == y,
-                    _ => false,
-                });
-            if let Some(n) = next {
-                if aligned
-                    || (first
-                        && rest[..n]
-                            .iter()
-                            .all(|e| matches!(e.kind, EventKind::UserPrompt { .. })))
-                {
-                    for e in &rest[..n] {
-                        add(e.kind.clone(), e.timestamp_ms)?;
-                    }
-                }
-                rest = &rest[n + 1..];
-                aligned = true;
-            } else {
-                aligned = false;
-            }
-            first = false;
-        }
-        add(kind, time)?;
+        )
+    };
+    let mut candidates = rest.iter().enumerate();
+    let positions: Option<Vec<_>> = entries
+        .iter()
+        .filter(|(kind, _)| visible(kind))
+        .map(|(kind, _)| {
+            candidates
+                .find(|(_, e)| same_message(kind, &e.kind))
+                .map(|(i, _)| i)
+        })
+        .collect();
+    let mut matches = positions.unwrap_or_default().into_iter();
+    if matches.len() == 0 {
+        rest = &[];
     }
-    if aligned {
-        for e in rest {
-            add(e.kind.clone(), e.timestamp_ms)?;
+    ensure!(
+        entries.len() + rest.len() - matches.len() <= MAX_EVENTS,
+        "too many events"
+    );
+    let mut start = 0;
+    for (kind, time) in entries {
+        if visible(&kind) {
+            if let Some(index) = matches.next() {
+                for e in &rest[start..index] {
+                    push(session, e.timestamp_ms, e.kind.clone());
+                }
+                start = index + 1;
+            }
         }
+        push(session, time, kind);
+    }
+    for e in &rest[start..] {
+        push(session, e.timestamp_ms, e.kind.clone());
     }
     Ok(())
 }

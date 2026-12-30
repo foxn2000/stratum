@@ -34,6 +34,7 @@ impl Stamp {
         let mut stamp = Self::read(path)?;
         if !inputs.is_empty() {
             let mut hash = DefaultHasher::new();
+            path.hash(&mut hash);
             stamp.file_id.hash(&mut hash);
             for input in inputs {
                 input.hash(&mut hash);
@@ -250,6 +251,13 @@ impl Plan {
             db.prepare_cached("DELETE FROM sessions WHERE source_path=?")?
                 .execute([&self.source])?;
         }
+        if let Some(session) = batch
+            .sessions
+            .first()
+            .filter(|s| s.summary.harness == HarnessKind::Cursor)
+        {
+            self.retire_cursor_sources(db, &session.summary)?;
+        }
         let mut ids = Vec::new();
         for mut session in batch.sessions {
             if self.offset != 0
@@ -264,7 +272,65 @@ impl Plan {
             ids.push(session.summary.id);
         }
         self.save_stamp(db, batch.next_offset)?;
+        if let Some(database) = self.inputs.iter().find(|p| p.ends_with("store.db")) {
+            db.prepare_cached("INSERT OR REPLACE INTO cursor_pairs VALUES(?,?)")?
+                .execute(params![database.to_str(), self.source])?;
+        }
         Ok(Some(ids))
+    }
+
+    // The session ID may change when we learn the project or parent. Retire
+    // the previous owner and its bookmark in the same transaction as the swap.
+    fn retire_cursor_sources(&self, db: &Connection, summary: &SessionSummary) -> Result<()> {
+        let standalone = Path::new(&self.source).ends_with("store.db");
+        let mut retired = Vec::new();
+        if let Some(database) = self.inputs.iter().find(|p| p.ends_with("store.db")) {
+            retired.push(database.to_string_lossy().into_owned());
+        } else if standalone {
+            if let Some(path) = db
+                .prepare_cached("SELECT transcript_path FROM cursor_pairs WHERE database_path=?")?
+                .query_row([&self.source], |row| row.get::<_, String>(0))
+                .optional()?
+            {
+                retired.push(path);
+            }
+        }
+        // Both changes can happen between scans, without an observed pair.
+        // Only consider a missing counterpart, never another live workspace.
+        let uuid = summary.native_id.rsplit(':').next().unwrap();
+        let mut stmt = db.prepare_cached(
+            "SELECT source_path, id, summary ->> 'cwd' FROM sessions
+            WHERE harness='cursor' AND substr(id,-36)=?",
+        )?;
+        let mut rows = stmt.query([uuid])?;
+        let mut missing = None;
+        let mut candidates = 0;
+        while let Some(row) = rows.next()? {
+            candidates += 1;
+            let path: String = row.get(0)?;
+            let id: String = row.get(1)?;
+            let old = Path::new(&path);
+            let unknown = if standalone {
+                summary.cwd.is_none()
+            } else {
+                row.get::<_, Option<String>>(2)?.is_none()
+            };
+            if id == summary.id {
+                retired.push(path);
+            } else if standalone != old.ends_with("store.db") && unknown && !old.try_exists()? {
+                missing = Some(path);
+            }
+        }
+        if candidates == 1 && retired.is_empty() {
+            retired.extend(missing);
+        }
+        for path in retired {
+            db.prepare_cached("DELETE FROM sessions WHERE source_path=?")?
+                .execute([&path])?;
+            db.prepare_cached("DELETE FROM sources WHERE path=?")?
+                .execute([&path])?;
+        }
+        Ok(())
     }
 
     fn save_stamp(&self, db: &Connection, next_offset: u64) -> Result<()> {
