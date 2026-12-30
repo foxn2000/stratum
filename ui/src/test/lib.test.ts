@@ -35,6 +35,14 @@ const result = (id: string, exit = 0, at?: number) => ({
 });
 
 describe("buildTrajectory", () => {
+  it("distinguishes unrecorded Cursor results from pending calls", () => {
+    const detail = detailOf([call("a")]);
+    detail.summary.harness = "cursor";
+    expect(buildTrajectory(detail).steps[0]).toMatchObject({ resultUnavailable: true });
+    detail.summary.harness = "codex";
+    expect(buildTrajectory(detail).steps[0]).toMatchObject({ resultUnavailable: false });
+  });
+
   it("pairs results with calls by id when they arrive out of order", () => {
     const { steps, blocks, stepByEvent } = buildTrajectory(detailOf([think(), call("a"), call("b"), result("b", 1), result("a")]));
     expect(steps).toHaveLength(3);

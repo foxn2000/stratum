@@ -247,6 +247,7 @@ describe("HarnessMark", () => {
     pi: ["M165.29 165.29H517.36V400", "#F09082"],
     mini_swe_agent: ["M894.314 770.292c-1.091", "#000"],
     deepseek_harness: ["M23.748 4.651c-.254", "#4D6BFE"],
+    cursor: ["M20.848 5.16311", "currentColor"],
     hf_dataset: ["M94.25 70.08a8.28", "#fff"],
   };
   it.each(Object.entries(OFFICIAL) as [HarnessKind, [string, string]][])("draws the official %s mark", (harness, [path, fill]) => {

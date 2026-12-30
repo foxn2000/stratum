@@ -1,0 +1,4 @@
+{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Wednesday, Dec 30, 2026, 3:05 PM (UTC+9)</timestamp>\n<user_query>\nInspect the sample project\n</user_query>"}]}}
+{"role":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"path":"README.md"}}]}}
+{"role":"assistant","message":{"content":[{"type":"text","text":"The project includes a README."}]}}
+{"type":"turn_ended","status":"success"}
